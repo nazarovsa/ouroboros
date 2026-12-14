@@ -1,0 +1,437 @@
+# .github/workflows/qual-pytest-job-order.yml — temporary branch only; do not merge.
+name: Check Windows Job retirement between tests
+
+'on':
+  push:
+    branches: ['qual/pytest-job-order-20261213']
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    if: >-
+      github.repository == 'razzant/ouroboros' &&
+      github.ref == 'refs/heads/qual/pytest-job-order-20261213' &&
+      github.event_name == 'push' && github.run_attempt == '1'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-latest, arm: baseline}
+          - {os: windows-latest, arm: candidate}
+          - {os: ubuntu-latest, arm: candidate}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      ARM: ${{ matrix.arm }}
+      REVIEWED: '5b09352eac81d2e68f1e2daabbd5f799487d3dca'
+      INTENDED_BASE: '56dfb9fd306d71aeb1226a0e33cdc34979f6e535'
+      FIRST: '3282e966aa37a326d6e29b8fafcf3af2a2f4b539'
+      FIRST_PARENT: '771122bda988b8de1832337a4d9c6e87335284f6'
+      CODE_HEAD: '9b7add4bf2356b3665d2875bf087bf57981c360e'
+      CODE_TREE: '8153296a070ca6432f50c13e1b9c78e593217edb'
+      MERGED_TREE: 'c1ad6f21dcd784127c38c0dc2d33f3aa03b6a553'
+      CONTROL_TREE: '35c4b53b9dabc1ec0c2ee69d83d13d3e5f53220e'
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Bind one merge and materialize the test tree
+        run: |
+          set -euo pipefail
+          for sha in "$REVIEWED" "$INTENDED_BASE" "$FIRST" "$FIRST_PARENT" \
+                     "$CODE_HEAD" "$CODE_TREE" "$MERGED_TREE" "$CONTROL_TREE"; do
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          done
+          test "$(git rev-parse --is-shallow-repository)" = false
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$REVIEWED"
+          test "$(git write-tree)" = "$(git rev-parse 'HEAD^{tree}')"
+          git diff --exit-code --quiet --
+          test "$(git diff --no-renames --name-status "$REVIEWED" HEAD)" = \
+            $'A\t.github/workflows/qual-pytest-job-order.yml'
+          test "$(git show -s --format=%P "$FIRST")" = "$FIRST_PARENT"
+          test "$(git show -s --format=%P "$REVIEWED")" = "$INTENDED_BASE $CODE_HEAD"
+          test "$(git show -s --format=%P "$CODE_HEAD")" = "$FIRST"
+          test "$(git rev-parse "$CODE_HEAD^{tree}")" = "$CODE_TREE"
+          test "$(git rev-parse "$REVIEWED^{tree}")" = "$MERGED_TREE"
+          paths=(tests/_test_folders.py tests/conftest.py tests/test_tracked_job_teardown.py)
+          names=$(git diff-tree -r --no-commit-id --no-renames --name-only "$FIRST" "$CODE_HEAD")
+          test "$names" = "$(printf '%s\n' "${paths[@]}")"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            control=$(git merge-tree --write-tree "$INTENDED_BASE" "$FIRST")
+            test "$control" = "$CONTROL_TREE"
+            raw=(git diff-tree -r --no-commit-id --no-renames --no-abbrev --raw)
+            code_delta=$("${raw[@]}" "$FIRST" "$CODE_HEAD")
+            merge_delta=$("${raw[@]}" "$control" "$MERGED_TREE")
+            test "$merge_delta" = "$code_delta"
+          fi
+          git checkout --detach "$REVIEWED"
+          test "$(git rev-parse HEAD)" = "$REVIEWED"
+          test "$(git write-tree)" = "$MERGED_TREE"
+          git diff --exit-code --quiet --
+          tested_tree="$MERGED_TREE"
+          if [[ "$ARM" == baseline ]]; then
+            [[ "$RUNNER_OS" == Windows ]]
+            git restore --source="$CONTROL_TREE" --staged --worktree --no-overlay -- "${paths[@]}"
+            tested_tree="$CONTROL_TREE"
+          fi
+          test "$(git rev-parse HEAD)" = "$REVIEWED"
+          test "$(git write-tree)" = "$tested_tree"
+          git diff --exit-code --quiet --
+          mkdir -p "$RUNNER_TEMP/pytest-job"
+          {
+            printf 'arm=%s os=%s run=%s attempt=%s\n' \
+              "$ARM" "$RUNNER_OS" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+            for binding in "workflow:$GITHUB_SHA" "checkout_head:$REVIEWED" "pre_delta:$FIRST" \
+                           "code_head:$CODE_HEAD" "size_base:$INTENDED_BASE"; do
+              printf '%s ' "${binding%%:*}"
+              git show -s --format='commit=%H tree=%T parents=%P' "${binding#*:}"
+            done
+            printf 'tested_tree=%s\n' "$tested_tree"
+            if [[ "$RUNNER_OS" == Windows ]]; then
+              printf 'control_tree=%s image_os=%s image_version=%s\n' \
+                "$control" "${ImageOS:?}" "${ImageVersion:?}"
+            fi
+          } > "$RUNNER_TEMP/pytest-job/identity.txt"
+          printf 'TESTED_TREE=%s\n' "$tested_tree" >> "$GITHUB_ENV"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            printf 'TEMP=%s\nTMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          fi
+
+      # Each matrix leg has its own runner, venv and shipped interpreter.
+      - uses: ./.github/actions/setup-python-env
+        with:
+          interpreter: shipped
+          install-project: 'false'
+
+      - name: Run the fixed selections and retain phase and Job observations
+        run: |
+          set -euo pipefail
+          verify_tree() {
+            test "$(git rev-parse HEAD)" = "$REVIEWED"
+            test "$(git write-tree)" = "$TESTED_TREE"
+            git diff --exit-code --quiet --
+          }
+          verify_tree
+          tmp="$(python -c 'import os,pathlib; print(pathlib.Path(os.environ["RUNNER_TEMP"]).as_posix(), end="")')"
+          py="$(python -c 'import pathlib,sys; print(pathlib.Path(sys.executable).as_posix(), end="")')"
+          out="$tmp/pytest-job"
+          "$py" -c 'import platform,sqlite3; print("Python",platform.python_version(),"SQLite",sqlite3.sqlite_version)' >> "$out/identity.txt"
+          git --version >> "$out/identity.txt"
+
+          cat > "$tmp/job_probe.py" <<'PY'
+          import json
+          import linecache
+          import os
+          from pathlib import Path
+          import sys
+          import time
+          import weakref
+
+          HUB = "tests/test_skill_source_lifecycle.py::"
+          ROUTE = "tests/test_extension_route_streaming.py::"
+          MISSING = HUB + "test_hub_rows_split_official_and_community_from_one_clone"
+          STREAM = ROUTE + "test_first_bytes_precede_producer_completion"
+          DISCONNECT = ROUTE + "test_disconnect_before_headers_reaps_the_child"
+          SHELL = "ouroboros.tools.shell_process"
+          GIT = "supervisor.git_ops"
+          SIGNALS = "+refs/heads/signals:refs/remotes/origin/signals"
+
+          def signals(argv):
+              return isinstance(argv, (list, tuple)) and "fetch" in argv and SIGNALS in argv
+
+          def observe(dest, args):
+              import pytest
+
+              start = time.monotonic_ns()
+              events = []
+              objects = []  # weak Popen references; never duplicate or retain an OS handle
+              next_job = 0
+
+              def emit(event, **fields):
+                  events.append(dict(seq=len(events) + 1, ns=time.monotonic_ns() - start,
+                                     event=event, **fields))
+
+              def state(shell, proc):
+                  nonlocal next_job
+                  token = next((i for i, row in enumerate(objects, 1) if row[0]() is proc), None)
+                  if token is None:
+                      objects.append([weakref.ref(proc), None, None])
+                      token = len(objects)
+                  row = objects[token - 1]
+                  fields = vars(proc)
+                  handle = fields.get("_ouroboros_job")
+                  handle_value = getattr(handle, "value", handle) or None
+                  if handle_value != row[1]:
+                      row[1] = handle_value
+                      if handle_value is not None:
+                          next_job += 1
+                          row[2] = next_job
+                      else:
+                          row[2] = None
+                  custody = sys.modules.get("tests._test_folders")
+                  return dict(proc_slot=token, job_slot=row[2], job_present=handle_value is not None,
+                              root_rc=fields.get("returncode"),
+                              in_registry=proc in shell._active_subprocesses,
+                              tree_settled=bool(fields.get("_ouroboros_tree_settled")),
+                              pending=bool(fields.get("_ouroboros_retirement_pending")),
+                              in_item_birth_list=(None if custody is None else any(
+                                  child is proc for child, _ in custody.custody.children)))
+
+              class Probe:
+                  phase = None
+
+                  def profile(self, frame, event, value):
+                      if event != "return":
+                          return
+                      name = frame.f_code.co_name
+                      if name not in ("retire_tracked", "_tree_remains", "_run_git_process_bounded"):
+                          return
+                      module = frame.f_globals.get("__name__")
+                      if (module, name) not in {
+                          (SHELL, "retire_tracked"), (SHELL, "_tree_remains"),
+                          (GIT, "_run_git_process_bounded"),
+                      }:
+                          return
+                      try:
+                          local = frame.f_locals
+                          shell = sys.modules[SHELL]
+                          proc = local.get("proc")
+                          if proc is None or not signals(getattr(proc, "args", None)):
+                              return
+                          if type(proc) is not shell._ContainedPopen:
+                              emit("non_native_signals_fetch", phase=self.phase)
+                              return
+                          facts = state(shell, proc)
+                          if name == "retire_tracked":
+                              caller = frame.f_back
+                              owner = (caller is not None and caller.f_globals.get("__name__") == GIT
+                                       and caller.f_code.co_name == "_run_git_process_bounded")
+                              emit("retire_" + event, phase=self.phase, git_owner=owner,
+                                   killed=local.get("killed"), batch=local.get("live_groups") is not None,
+                                   retired=value if type(value) is bool else None, **facts)
+                          elif name == "_tree_remains":
+                              emit("tree_return", phase=self.phase, remains=value,
+                                   return_is_unknown=value is None, **facts)
+                          else:
+                              code, stderr = (value[0], value[2]) if isinstance(value, tuple) and len(value) == 3 else (None, "")
+                              if isinstance(stderr, bytes):
+                                  stderr = stderr.decode("utf-8", "replace")
+                              emit("git_return", phase=self.phase, code=code,
+                                   missing_remote_ref="couldn't find remote ref refs/heads/signals" in stderr.lower(),
+                                   **facts)
+                      except Exception as exc:
+                          emit("probe_error", phase=self.phase, error_type=type(exc).__name__)
+
+                  def phase_run(self, item, phase):
+                      if item.nodeid != MISSING:
+                          yield
+                          return
+                      old = sys.getprofile()
+                      self.phase = phase
+                      try:
+                          sys.setprofile(self.profile)
+                          yield
+                      finally:
+                          sys.setprofile(old)
+                          self.phase = None
+
+                  @pytest.hookimpl(hookwrapper=True, tryfirst=True)
+                  def pytest_runtest_setup(self, item):
+                      if item.nodeid in (STREAM, DISCONNECT):
+                          self.snapshot("successor_setup_enter", item.nodeid)
+                      yield from self.phase_run(item, "setup")
+
+                  @pytest.hookimpl(hookwrapper=True, tryfirst=True)
+                  def pytest_runtest_call(self, item):
+                      yield from self.phase_run(item, "call")
+
+                  @pytest.hookimpl(hookwrapper=True, tryfirst=True)
+                  def pytest_runtest_teardown(self, item):
+                      yield from self.phase_run(item, "teardown")
+
+                  def snapshot(self, event, nodeid):
+                      shell = sys.modules.get(SHELL)
+                      emit("boundary", at=event, nodeid=nodeid, observed_objects=len(objects),
+                           registry_count=len(shell._active_subprocesses) if shell is not None else None)
+                      for i, (ref, _, last_job) in enumerate(objects, 1):
+                          proc = ref()
+                          if proc is None:
+                              emit(event, nodeid=nodeid, proc_slot=i, last_job_slot=last_job,
+                                   object_alive=False, sample="object_gone")
+                              continue
+                          facts = state(shell, proc)
+                          sample, running = "not_registered_or_already_settled", None
+                          if not facts["job_present"]:
+                              sample = "no_job"
+                          elif facts["in_registry"] and not facts["tree_settled"]:
+                              # Read only this observed Job. No poll, wait, retire, signal, or registry scan.
+                              try:
+                                  running = shell.job_has_running_member(vars(proc)["_ouroboros_job"])
+                                  sample = "unknown" if running is None else "native_read"
+                              except Exception as exc:
+                                  sample = "query_error"
+                                  facts["error_type"] = type(exc).__name__
+                          emit(event, nodeid=nodeid, object_alive=True, sample=sample,
+                               member_running=running, **facts)
+
+                  @pytest.hookimpl(hookwrapper=True, tryfirst=True)
+                  def pytest_runtest_makereport(self, item, call):
+                      # Never supply a report on this firstresult hook or force its outcome.
+                      try:
+                          if item.nodeid == MISSING:
+                              self.snapshot("missing_" + call.when + "_done", item.nodeid)
+                          elif item.nodeid in (STREAM, DISCONNECT) and call.when == "call":
+                              matched_assert = False
+                              if call.excinfo is not None:
+                                  exc = call.excinfo.value
+                                  tb = exc.__traceback__
+                                  shell = sys.modules.get(SHELL)
+                                  while tb is not None and shell is not None:
+                                      f = tb.tb_frame
+                                      if (type(exc) is AssertionError and f.f_code is item.obj.__code__
+                                          and f.f_locals.get("_active_subprocesses") is shell._active_subprocesses
+                                          and linecache.getline(f.f_code.co_filename, tb.tb_lineno).strip()
+                                          == "assert not _active_subprocesses"):
+                                          matched_assert = True
+                                          break
+                                      tb = tb.tb_next
+                              self.snapshot("registry_assert_returned" if matched_assert else "successor_call_done",
+                                            item.nodeid)
+                      except Exception as exc:
+                          emit("probe_error", phase=call.when, error_type=type(exc).__name__)
+                      yield
+
+              try:
+                  return int(pytest.main(args, plugins=[Probe()]))
+              finally:
+                  try:
+                      (dest / "job-events.jsonl").write_text(
+                          "".join(json.dumps(row) + "\n" for row in events), encoding="utf-8")
+                  except OSError:
+                      pass  # keep pytest's code; absent telemetry is itself an evidence gap
+
+          def seal(dest, private, rc, observed):
+              # Publish no command, paths, process identities, retention text or environment.
+              def read(path):
+                  try:
+                      value = json.loads(path.read_text(encoding="utf-8"))
+                      return value if isinstance(value, dict) else {}
+                  except (OSError, ValueError):
+                      return {}
+
+              receipts = list(private.glob("run-*/result.json"))
+              safe = read(receipts[0]) if len(receipts) == 1 else {}
+              final = isinstance(safe.get("cleanup"), dict) and "kept" in safe
+              fields = ("containment_error", "launch_error", "stopped", "evidence_error")
+              flags = {k: bool(safe[k]) if k in safe else None for k in fields}
+              phases = read(dest / "results.json")
+              identity = {k: os.environ["GITHUB_" + k.upper()] for k in ("sha", "run_id", "run_attempt")}
+              telemetry = dest / "job-events.jsonl"
+              facts = dict(checkout_head=os.environ["REVIEWED"], tested_tree=os.environ["TESTED_TREE"],
+                           github=identity, wrapper_rc=rc,
+                           safe_rc=safe.get("returncode"), pytest_rc=phases.get("session_exit_code"),
+                           final_safe_receipt=final, **flags,
+                           phase_identity_matches=phases.get("github") == identity,
+                           phase_journal=(dest / "events.jsonl").is_file(),
+                           job_journal=(telemetry.is_file() and telemetry.stat().st_size > 0) if observed else None)
+              (dest / "wrapper.json").write_text(json.dumps(facts, indent=2) + "\n", encoding="utf-8")
+              # Stop this runner's trials if the prior command's containment cannot be confirmed.
+              if not final or flags["containment_error"] is not False:
+                  return 2
+              if (safe.get("execution") != "executed" or any(v is not False for v in flags.values())
+                  or safe.get("returncode") != rc or phases.get("session_exit_code") != rc
+                  or not facts["phase_identity_matches"] or not facts["phase_journal"]
+                  or (observed and not facts["job_journal"])):
+                  return 1
+              return 0
+
+          mode, folder, *args = sys.argv[1:]
+          dest = Path(folder)
+          if mode == "observe":
+              raise SystemExit(observe(dest, args))
+          raise SystemExit(seal(dest, Path(args[0]), int(args[1]), args[2] == "yes"))
+          PY
+
+          missing=tests/test_skill_source_lifecycle.py::test_hub_rows_split_official_and_community_from_one_clone
+          signals=tests/test_skill_source_lifecycle.py::test_signals_branch_feeds_votes_and_missing_means_unknown
+          stream=tests/test_extension_route_streaming.py::test_first_bytes_precede_producer_completion
+          disconnect=tests/test_extension_route_streaming.py::test_disconnect_before_headers_reaps_the_child
+          early_quit=tests/test_launcher_background.py::test_main_owns_one_windows_icon_before_bootstrap_and_early_quit_is_callable
+          prefix='import runpy,sys; runpy.run_path(sys.argv.pop(1), run_name="__main__")'
+          bad=0
+
+          trial() {
+            local name=$1 seconds=$2 observed=$3 role=$4 rc=0 receipt_rc=0
+            shift 4
+            local dest="$out/$name" private="$tmp/pytest-private/$name"
+            mkdir "$dest"
+            local cmd=("$py" -m pytest)
+            if [[ "$observed" == yes ]]; then
+              cmd=("$py" -c "$prefix" "$tmp/job_probe.py" observe "$dest")
+            fi
+            "$py" -I -S scripts/safe_test.py --temp-parent "$tmp" \
+              --evidence-dir "$private" --timeout "$seconds" -- "${cmd[@]}" \
+              -o addopts= -p no:xdist -p no:randomly -p no:cacheprovider \
+              -q --tb=no --ci-evidence-dir "$dest" "$@" > "$tmp/pytest-$name.private.log" 2>&1 || rc=$?
+            "$py" "$tmp/job_probe.py" seal "$dest" "$private" "$rc" "$observed" || receipt_rc=$?
+            printf '%s: wrapper=%s receipt=%s role=%s\n' "$name" "$rc" "$receipt_rc" "$role"
+            verify_tree
+            if [[ "$receipt_rc" != 0 ]]; then exit "$receipt_rc"; fi
+            # The baseline may reproduce a red. Neither rc=0 nor rc=1 proves its cause.
+            if [[ "$rc" != 0 && ( "$role" != baseline_observation || "$rc" != 1 ) ]]; then bad=1; fi
+          }
+
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            role=must_pass
+            if [[ "$ARM" == baseline ]]; then role=baseline_observation; fi
+            for n in 1 2 3 4 5; do
+              trial "missing-stream-plain-$n" 120 no "$role" "$missing" "$stream"
+            done
+            for n in 1 2 3; do
+              trial "missing-stream-observed-$n" 120 yes "$role" "$missing" "$stream"
+            done
+            trial missing-disconnect 120 no "$role" "$missing" "$disconnect"
+            trial signals-stream 120 no must_pass "$signals" "$stream"
+            trial reverse 120 no must_pass "$stream" "$missing"
+            trial disconnect-alone 120 no must_pass "$disconnect"
+            trial spawn-retry-control 120 no must_pass \
+              tests/test_tracked_tree_containment.py::test_spawn_retry_does_not_retire_job_children
+            if [[ "$ARM" == candidate ]]; then
+              trial launcher 240 no must_pass \
+                tests/test_launcher_sync.py::test_start_agent_windows_assigns_job_before_resume_and_records \
+                tests/test_packaged_runtime_and_lifecycle.py::test_start_agent_never_overwrites_an_operator_env_host \
+                "$early_quit"
+            fi
+          else
+            trial launcher 180 no must_pass \
+              tests/test_launcher_sync.py::test_start_agent_unix_uses_process_group_and_writes_server_record "$early_quit"
+            GITHUB_EVENT_NAME= OURO_SIZE_RATCHET_BASE_REF="$INTENDED_BASE" OURO_BOOK_GROWTH_MODE=block \
+              trial size 420 no must_pass -m size_ratchet tests/
+          fi
+          if [[ "$ARM" == candidate ]]; then
+            trial synthetic 120 no must_pass tests/test_tracked_job_teardown.py
+          fi
+          exit "$bad"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ always() && github.run_attempt == '1' }}
+        with:
+          name: pytest-job-${{ matrix.os }}-${{ matrix.arm }}
+          path: |
+            ${{ runner.temp }}/pytest-job/identity.txt
+            ${{ runner.temp }}/pytest-job/*/wrapper.json
+            ${{ runner.temp }}/pytest-job/*/events.jsonl
+            ${{ runner.temp }}/pytest-job/*/results.json
+            ${{ runner.temp }}/pytest-job/*/job-events.jsonl
+          if-no-files-found: error
+          retention-days: 14
