@@ -1,130 +1,372 @@
-# The desktop window on a real Windows desktop.
-#
-# WHAT A GREEN CHECK HERE SAYS. On a hosted Windows runner, at the display size this
-# job sets and 100 % scale, a real pywebview window asked for more than its screen
-# shows opens outside the screen's working area without the launcher's fit and inside
-# it with the fit (ouroboros/launcher_window_chrome.py `fit_to_work_area`). The job
-# summary prints both measurements. It does NOT say anything about another display
-# scale (a hosted runner cannot change its DPI, so 125 % and 150 % stay unmeasured),
-# and it runs only the fit's resize: a minimum larger than the screen (WinForms
-# itself limits it on a one-screen runner), the move of a form that hangs over an
-# edge and a form Windows opened maximized are covered by the stand-in test alone.
-# A separate job shows the shipped page in a real EdgeChromium window, served by a
-# fixture server with no optional skill installed, and presses Dashboard > Logs
-# "Open recent requests" beside the populated rail and Clear, measuring the band
-# before and after. In the separate Beautiful Context window over an invented
-# local archive it checks the selected project's requests, comparison,
-# token receipt wording and clearing of the comparison on a room switch. Its
-# screenshots and JUnit describe that run, not the installed app or a live provider.
-#
-# WHY ITS OWN WORKFLOW. The test lanes of ci.yml install no desktop packages (the
-# `test` profile of .github/actions/setup-python-env has no `desktop` extra), so the
-# home test's native case skips there on every OS. Installing pywebview into every
-# test job would change what all of them import. Each job here installs the
-# `build` profile, which carries the `desktop` extra, and runs one named case;
-# a skip is a failure here, since a skipped case proves nothing.
-#
-# WHEN. On request and on every `v*` release tag, as the owner chose for cloud tests
-# (2026-10-16, the header of ci.yml): never on a branch push or a pull request. A tag
-# is where a changed pywebview or pythonnet pin is measured again; whoever changes
-# them between tags runs this by hand (`gh workflow run desktop-window.yml --ref
-# <branch>` once the default branch carries the file). Only synthetic local data
-# and test evidence are written, on the runner.
-name: Desktop window (Windows)
+# Disposable overlay at .github/workflows/desktop-window.yml; review separately and never merge it.
+name: D13 targeted skill verification
 
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
+    inputs:
+      suite:
+        description: Select the separate #4035 (input) or #5141 (builtin) product
+        type: choice
+        required: true
+        options: [input, builtin]
+      product_sha:
+        description: Full SHA of the reviewed product commit (only parent of the QA commit)
+        type: string
+        required: true
+      product_tree:
+        description: Full tree ID of the independently reviewed product
+        type: string
+        required: true
+      base_sha:
+        description: Full SHA of the product's only parent, on public ouroboros
+        type: string
+        required: true
 
 permissions:
   contents: read
 
-concurrency:
-  group: desktop-window-${{ github.sha }}
-  cancel-in-progress: true
-
 jobs:
-  native-window:
-    name: native window fits its screen (Windows, 100 %)
-    runs-on: windows-latest
-    timeout-minutes: 30
+  skill-qa:
+    name: ${{ inputs.suite }} / ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.suite == 'input' && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 42 || 20 }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      D13_SUITE: ${{ inputs.suite }}
+      D13_PRODUCT: ${{ inputs.product_sha }}
+      D13_TREE: ${{ inputs.product_tree }}
+      D13_BASE: ${{ inputs.base_sha }}
+      D13_WORKFLOW: ${{ github.workflow_sha }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: ./.github/actions/setup-python-env
-        with:
-          profile: build
-          interpreter: shipped  # the Python the packaged launcher and its window run on
-      # The laptop of razzant/ouroboros#3204. A runner that refuses the size keeps its
-      # own: the case below measures whatever screen it gets and prints it.
-      - name: Set the display to 1366x768
-        shell: pwsh
+      - name: Admit only an explicit dispatch on a hosted QA branch
         run: |
-          try { Set-DisplayResolution -Width 1366 -Height 768 -Force } catch { Write-Host "display size kept: $_" }
-          Add-Type -AssemblyName System.Windows.Forms
-          $screen = [System.Windows.Forms.Screen]::PrimaryScreen
-          Write-Host "screen $($screen.Bounds.Width)x$($screen.Bounds.Height), working area $($screen.WorkingArea.Width)x$($screen.WorkingArea.Height)"
-      - name: Open a real oversized window without and with the fit
-        shell: pwsh
+          [[ "$GITHUB_REPOSITORY" == razzant/ouroboros && "$GITHUB_EVENT_NAME" == workflow_dispatch &&
+             "$GITHUB_REF" == refs/heads/qa-d13-* && "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          case "$D13_SUITE:$RUNNER_OS" in
+            input:Linux|input:macOS|builtin:Linux|builtin:Windows|builtin:macOS) ;;
+            *) echo 'Unexpected suite or runner' >&2; exit 2 ;;
+          esac
+          [[ "$D13_PRODUCT" =~ ^[0-9a-f]{40}$ && "$D13_TREE" =~ ^[0-9a-f]{40}$ && "$D13_BASE" =~ ^[0-9a-f]{40}$ ]]
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         env:
-          PYTHONUTF8: '1'
-          OUROBOROS_WINDOWS_DESKTOP_QA: '1'  # the case opens real windows: opt-in everywhere else
-        run: |
-          python -m pytest -o addopts="" -o junit_family=xunit1 -q -rs -s -p no:randomly --junitxml=native-window.xml `
-            "tests/test_launcher_window_chrome.py::test_on_windows_a_real_oversized_window_opens_inside_its_screen_only_with_the_fit"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          [xml]$report = Get-Content native-window.xml
-          $suite = $report.SelectSingleNode('//testsuite')
-          $measured = $report.SelectSingleNode('//property[@name="form_and_working_area_ltrb"]')
-          if ([int]$suite.tests -ne 1 -or [int]$suite.skipped -ne 0 -or -not $measured) {
-            Write-Host "::error::the native case did not run: tests=$($suite.tests) skipped=$($suite.skipped)"
-            exit 1
-          }
-          "### A real window on Windows, left/top/right/bottom`n`n``````json`n$($measured.value)`n``````" >> $env:GITHUB_STEP_SUMMARY
-
-  native-context-report:
-    name: Beautiful Context offline window (Windows WebView2)
-    runs-on: windows-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
         with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
-      - uses: ./.github/actions/setup-python-env
-        with:
-          profile: build
-          interpreter: shipped
-      - name: Compare two requests and switch rooms in the native viewer
-        shell: pwsh
-        env:
-          PYTHONUTF8: '1'
-          OUROBOROS_WINDOWS_DESKTOP_QA: '1'
-          OUROBOROS_CONTEXT_REPORT_QA_ARTIFACT_DIR: ${{ runner.temp }}/native-context-report
+      - name: Bind checked out workflow, reviewed tree and public base
+        id: bind
         run: |
-          $evidence = $env:OUROBOROS_CONTEXT_REPORT_QA_ARTIFACT_DIR
-          New-Item -ItemType Directory -Force -Path $evidence | Out-Null
-          $xml = Join-Path $evidence 'native-context-report.xml'
-          python -m pytest -o addopts="" -o junit_family=xunit1 -q -rs -s -p no:randomly "--junitxml=$xml" `
-            'tests/test_context_report_native_window.py::test_native_beautiful_context_switches_to_single_request_project'
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          [xml]$report = Get-Content -Raw -Encoding UTF8 $xml
-          $suite = $report.SelectSingleNode('//testsuite')
-          $measured = $report.SelectSingleNode('//testcase/properties/property[@name="native_context_report"]')
-          if ([int]$suite.tests -ne 1 -or [int]$suite.skipped -ne 0 -or -not $measured) {
-            Write-Host "::error::the native viewer case did not run: tests=$($suite.tests) skipped=$($suite.skipped)"
-            exit 1
-          }
-          foreach ($name in @('logs-entry.png', 'logs-entry-answered.png', 'a-compared.png', 'b-after-switch.png')) {
-            if (-not (Test-Path -LiteralPath (Join-Path $evidence $name) -PathType Leaf)) {
-              Write-Host "::error::missing native screenshot: $name"
-              exit 1
-            }
-          }
-          "### Beautiful Context on Windows WebView2`n`n``````json`n$($measured.value)`n``````" >> $env:GITHUB_STEP_SUMMARY
-      - name: Keep native screenshots and JUnit
-        if: ${{ !cancelled() }}
+          qa=$(git rev-parse HEAD)
+          [[ "$qa" == "$GITHUB_SHA" && "$qa" == "$D13_WORKFLOW" ]]
+          [[ "$(git rev-list --parents -n 1 "$qa")" == "$qa $D13_PRODUCT" ]]
+          [[ "$(git rev-list --parents -n 1 "$D13_PRODUCT")" == "$D13_PRODUCT $D13_BASE" ]]
+          [[ "$(git rev-parse "$D13_PRODUCT^{tree}")" == "$D13_TREE" ]]
+          public=$(git rev-parse refs/remotes/origin/ouroboros)
+          git merge-base --is-ancestor "$D13_BASE" "$public"
+          overlay=.github/workflows/desktop-window.yml
+          [[ "$(git diff --no-ext-diff --no-renames --name-status "$D13_PRODUCT" "$qa")" == $'M\t.github/workflows/desktop-window.yml' ]]
+          [[ "$(git ls-tree "$qa" -- "$overlay" | cut -d' ' -f1-2)" == '100644 blob' ]]
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            digest=$(git show "$qa:$overlay" | shasum -a 256)
+          else
+            digest=$(git show "$qa:$overlay" | sha256sum)
+          fi
+          git config --local core.autocrlf false
+          git switch --detach "$D13_PRODUCT"
+          [[ "$(git rev-parse HEAD)" == "$D13_PRODUCT" && "$(git rev-parse 'HEAD^{tree}')" == "$D13_TREE" ]]
+          status=$(git status --porcelain --untracked-files=all)
+          [[ -z "$status" ]]
+          mkdir "$RUNNER_TEMP/d13-skills-evidence"
+          printf 'Suite: `%s` on `%s`\n\nQA commit: `%s`; overlay SHA-256: `%s`\n\nClean product: `%s` (tree `%s`)\n\nBase: `%s`, ancestor of public ouroboros `%s`\n' \
+            "$D13_SUITE" "$RUNNER_OS" "$qa" "${digest%% *}" "$D13_PRODUCT" "$D13_TREE" "$D13_BASE" "$public" |
+            tee "$RUNNER_TEMP/d13-skills-evidence/identity.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: ./.github/actions/setup-python-env
+        id: setup
+        timeout-minutes: 12
+        with:
+          profile: test
+          interpreter: shipped
+          install-project: 'false'
+      - name: Provide the pinned Node for inert input fixtures
+        id: node
+        if: inputs.suite == 'input' && runner.os == 'Linux'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        timeout-minutes: 4
+        with:
+          node-version: '24.24.0' # product pin at the reviewed base; no npm install
+      - name: Run bounded synthetic checks and retain per-lane proof
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        timeout-minutes: ${{ runner.os == 'Linux' && 24 || 6 }}
+        env:
+          D13_NODE: ${{ steps.node.outcome }}
+        run: |
+          python=.venv/bin/python
+          if [[ "$RUNNER_OS" == Windows ]]; then python=.venv/Scripts/python.exe; fi
+          "$python" -I -S - <<'PY'
+          from collections import Counter
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+
+          def tests(file, *nodes):
+              path = f"tests/test_{file}.py"
+              return [f"{path}::{node}" for node in nodes] if nodes else [path]
+
+          def ucu(file, *nodes):
+              return tests(f"unix_computer_use_{file}", *nodes)
+
+          suite, system = os.environ["D13_SUITE"], os.environ["RUNNER_OS"]
+          linux, mac = system == "Linux", system == "macOS"
+          python_system = "Darwin" if mac else system
+          product, tree, base = (os.environ[key] for key in ("D13_PRODUCT", "D13_TREE", "D13_BASE"))
+          run_id, attempt = (os.environ[key] for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"))
+          identity = {"sha": product, "run_id": run_id, "run_attempt": attempt}
+          evidence = Path(os.environ["RUNNER_TEMP"]) / "d13-skills-evidence"
+          private = evidence.parent / "d13-skills-private"
+          ordinary = ["-m", "not integration and not credential_required and not browser and not ui_browser "
+                            "and not ui_browser_docker and not portable_detail and not skill_smoke and not size_ratchet"]
+
+          # safe_test replaces the inherited environment. Give the evidence plugin the exact
+          # product SHA, not the QA SHA, and bind the size baseline after that replacement.
+          bridge = '''
+          import os, subprocess, sys
+          product, tree, base, run_id, attempt, lane = sys.argv[1:7]
+          def git(*args):
+              return subprocess.check_output(['git', *args])
+          if (git('rev-parse', 'HEAD', 'HEAD^{tree}').decode('ascii').splitlines() != [product, tree]
+              or git('status', '--porcelain', '--untracked-files=all')):
+              raise SystemExit('Test subject did not match clean product tree')
+          env = dict(os.environ, GITHUB_SHA=product, GITHUB_RUN_ID=run_id, GITHUB_RUN_ATTEMPT=attempt)
+          if lane == 'size':
+              env.update(OURO_SIZE_RATCHET_BASE_REF=base, OURO_BOOK_GROWTH_MODE='block')
+          raise SystemExit(subprocess.call([sys.executable, '-m', 'pytest', *sys.argv[7:]], env=env))
+          '''
+
+          def clean_product():
+              return (subprocess.check_output(["git", "rev-parse", "HEAD", "HEAD^{tree}"], text=True).splitlines()
+                      == [product, tree] and not subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"]))
+
+          def record(lane, report):
+              (evidence / f"{lane}-status.json").write_text(json.dumps(report, sort_keys=True) + "\n", encoding="utf-8")
+              print(lane, report, flush=True)
+              with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
+                  summary.write(f"\n- `{lane}`: **{report['proof']}**; selected: {report.get('selected', 'unknown')}; "
+                                f"producer exit: {report.get('producer_exit', 'not run')}.\n")
+              return report["proof"] == "passed"
+
+          def run(lane, seconds, selectors, args=ordinary, *, excluded=None, count=None):
+              excluded = excluded or {}
+              out = evidence / lane
+              report = {"producer_exit": None, "proof": "checkout_not_clean", "scope": selectors,
+                        "selection_flags": args, "not_selected": excluded}
+              if not clean_product():
+                  return record(lane, report)
+              report["producer_exit"] = subprocess.call([
+                  sys.executable, "-I", "-S", "scripts/safe_test.py", "--timeout", str(seconds),
+                  "--evidence-dir", str(private / lane), "--", sys.executable, "-c", bridge,
+                  product, tree, base, run_id, attempt, lane, "-o", "addopts=", "-p", "no:xdist", "-p", "no:cacheprovider",
+                  "-q", "--tb=no", "--show-capture=no", "--ci-evidence-dir", str(out), *args,
+                  *(f"--deselect={node}" for node in excluded), *selectors])
+              try:
+                  raw = (out / "results.json").read_bytes()
+                  result = json.loads(raw)
+                  with (out / "events.jsonl").open(encoding="utf-8") as stream:
+                      header = json.loads(stream.readline())
+                  selected = result["selected_nodeids"]
+                  expected = Counter((node, phase) for node in selected for phase in ("setup", "call", "teardown"))
+                  reports = result["reports"]
+                  phases = Counter((row["nodeid"], row["phase"]) for row in reports if not row.get("is_subtest"))
+                  not_passed = Counter(row["outcome"] for row in reports
+                                       if row["outcome"] != "passed" or row.get("wasxfail") is not None)
+                  missing = [target for target in selectors if not any(
+                      node == target or node.startswith((target + "[", target + "::")) for node in selected)]
+                  report.update(proof="incomplete_or_nonpassing", selected=len(selected), missing_selectors=missing,
+                                skipped_reports=not_passed.get("skipped", 0), nonpassing_reports=sum(not_passed.values()),
+                                results_sha256=hashlib.sha256(raw).hexdigest())
+                  if (report["producer_exit"] == result["session_exit_code"] == 0 and result["github"] == identity
+                      and result["environment"]["platform"] == python_system
+                      and header == {"event": "session", "session": result["session"]}
+                      and not (result["collection_failures"] or result["collection_skips"] or missing or not_passed
+                               or set(selected).intersection(excluded))
+                      and len(selected) == len(set(selected)) == result["tests_collected"] > 0
+                      and phases == expected and (count is None or len(selected) == count) and clean_product()):
+                      report["proof"] = "passed"
+              except (OSError, ValueError, KeyError, TypeError):
+                  report["proof"] = "missing_or_unreadable_projection"
+              return record(lane, report)
+
+          # No native desktop, actual input/clipboard, browser or live transport. The Linux
+          # shell witnesses execute only with recorder helpers, and the Mac compile-only case never runs JXA.
+          if suite == "input" and linux:
+              targets = (
+                  ucu("input_events", "test_ssh_program_frames_the_actual_typing_and_lookup_replies",
+                      "test_the_counts_of_what_went_out_survive_an_empty_text_and_a_stop_mid_text",
+                      "test_a_sequence_lookup_answers_the_grant_first_then_the_keys_and_posts_nothing",
+                      "test_what_was_posted_decides_the_mark")
+                  + ucu("paste_chord", "test_an_ssh_shortcut_hands_its_character_to_the_same_program_as_a_separate_word",
+                        "test_ssh_paste_hands_the_exact_text_and_chord_program_through_a_real_shell")
+                  + tests("builtin_skill_source", "test_a_bundled_skill_payload_changes_only_with_its_version"))
+              outcomes = [run("input", 180, targets) if os.environ["D13_NODE"] == "success" else
+                          record("input", {"proof": "not_run_node_setup", "scope": targets})]
+              # Four historical Unix seeds, each pristine and edited; leave other built-ins out.
+              outcomes.append(run("reseed", 110, tests("builtin_skill_source",
+                  "test_call_skill_release_reseeds_the_old_payload_but_preserves_owner_edits"),
+                  ordinary + ["-k", "unix_computer_use"], count=8))
+          elif suite == "input":
+              targets = (
+                  ucu("input_events", "test_the_input_program_compiles_without_running")
+                  + ucu("targeting", "test_a_refused_input_is_an_honest_failure",
+                        "test_an_unreadable_layout_is_its_own_refusal_not_a_missing_key",
+                        "test_text_goes_in_any_layout_and_a_key_the_layout_lacks_is_an_honest_refusal",
+                        "test_local_automation_receipts_keep_refusal_and_never_dispatch_input",
+                        "test_the_typing_deadline_counts_the_time_the_switch_took",
+                        "test_local_typing_expired_after_a_switch_does_not_start",
+                        "test_local_typing_timeout_keeps_only_complete_helper_counts",
+                        "test_a_never_policy_sequence_names_no_recipient_its_first_step_could_not_read")
+                  + ucu("remote_targeting", "test_ssh_input_refused_by_the_remote_mac_is_an_honest_failure",
+                        "test_an_ssh_text_that_posts_nothing_has_no_mark_and_one_that_posts_does",
+                        "test_an_ssh_typing_deadline_counts_the_time_the_switch_took",
+                        "test_an_ssh_input_whose_script_never_ran_is_not_a_success",
+                        "test_an_ssh_sequence_names_no_recipient_when_its_first_step_could_not_read_the_front",
+                        "test_ssh_paste_reports_the_clipboard_stage_truthfully",
+                        "test_ssh_a_failed_clipboard_write_sends_nothing_and_says_so",
+                        "test_ssh_typing_expired_after_a_verified_switch_does_not_start",
+                        "test_ssh_text_keeps_only_complete_helper_counts_in_a_cut_reply",
+                        "test_ssh_input_does_not_infer_counts_or_a_grant_from_banner_json",
+                        "test_ssh_error_with_a_completed_wrapper_keeps_the_reported_prefix",
+                        "test_ssh_chord_proof_is_read_before_diagnostics_are_shortened",
+                        "test_ssh_interrupted_key_step_keeps_its_own_front_after_an_earlier_success",
+                        "test_ssh_uncertain_activation_withholds_input_and_keeps_proven_switch",
+                        "test_ssh_paste_timeout_keeps_only_a_finished_clipboard_stage",
+                        "test_ssh_paste_rejects_nul_before_any_ssh_call",
+                        "test_ssh_raw_exec_preserves_remote_argument_limit_failure_and_raw_output",
+                        "test_ssh_a_stop_between_chords_keeps_a_non_error_partial_receipt",
+                        "test_osworld_a_withheld_paste_is_never_retyped_and_a_real_clipboard_failure_reuses_the_switch")
+                  + ucu("effects", "test_a_successful_ssh_input_carries_the_mark")
+                  + ucu("call_snapshot", "test_ssh_super_modifier_preserves_existing_mapping",
+                        "test_unknown_or_contradictory_completion_never_replays_a_paste"))
+              outcomes = [run("input", 240, targets)]
+          else:
+              name_cases, platforms = "builtin_skill_name_ownership", "builtin_skill_platforms"
+              if mac:
+                  # Native renamex_np and the runner's real filesystem name semantics.
+                  targets = tests(name_cases)
+              else:
+                  targets = (tests(name_cases) + tests("extension_manifestless_neighbour")
+                             + tests(platforms, "test_a_markerless_native_payload_stays_its_owners",
+                                     "test_an_unchanged_committed_tree_needs_no_payload_work",
+                                     "test_an_earlier_launcher_receipt_reruns_the_pass_once",
+                                     "test_upgrade_turns_on_a_new_default_instruction_without_review_or_extension_load",
+                                     "test_instruction_turn_on_is_retried_after_interrupted_startup")
+                             + tests("skill_starter", "test_boot_dispatches_the_reset_offer_when_setup_will_be_skipped"))
+              if linux:
+                  # Consumers of every changed module, on temporary data roots, local bare repositories and local Git history only.
+                  targets += (
+                      tests(platforms, "test_each_host_is_offered_and_installs_only_its_own_computer_use_skill",
+                            "test_a_new_install_starts_with_its_own_computer_use_skill_ticked_and_on",
+                            "test_an_existing_windows_install_gets_the_windows_skill_once_on_update",
+                            "test_an_existing_unix_copy_is_turned_on_once_unless_the_owner_chose",
+                            "test_a_default_an_earlier_release_offered_and_the_owner_removed_stays_removed",
+                            "test_a_new_install_offers_nothing_before_its_starter_runs",
+                            "test_a_name_held_by_another_skill_keeps_the_default_owed",
+                            "test_the_trust_opt_out_offers_without_acceptance_or_dependencies",
+                            "test_unticking_everything_at_onboarding_stands_after_an_update",
+                            "test_fresh_instruction_starter_needs_no_review_or_extension_load",
+                            "test_instruction_owner_choice_survives_later_boots_and_release",
+                            "test_instruction_upgrade_respects_review_trust_opt_out",
+                            "test_a_new_version_reseeds_and_names_the_new_tree",
+                            "test_a_dirty_tree_is_reconciled_without_a_receipt",
+                            "test_a_failed_phase_writes_no_receipt_and_the_next_boot_retries",
+                            "test_pending_packages_do_not_invalidate_the_bundle_receipt")
+                      + tests("builtin_skill_source", "test_install_writes_trusted_record_and_the_gate_admits_exact_bytes",
+                              "test_install_with_trust_off_records_review_basis",
+                              "test_the_builtin_row_of_the_source_list_decides_the_basis",
+                              "test_install_auto_grants_only_under_the_owner_setting",
+                              "test_install_refuses_a_taken_name_and_a_user_managed_native_copy",
+                              "test_startup_never_installs_a_built_in",
+                              "test_reseed_replaces_payload_keeps_state_and_owner_choice",
+                              "test_reseed_keeps_a_copy_with_local_changes",
+                              "test_a_retired_built_in_whose_name_another_folder_uses_stays_as_the_owners_copy")
+                      + tests("skill_starter", "test_a_kept_unchanged_builtin_lands_on_the_default_path",
+                              "test_run_installs_builtins_offline_and_retries_an_unread_hub_later",
+                              "test_headless_installs_builtin_before_any_git_read",
+                              "test_upgrades_install_nothing_and_new_headless_installs_start",
+                              "test_a_ticked_skill_already_installed_that_nobody_switched_is_turned_on_like_a_new_one",
+                              "test_starter_reads_current_source_identity_and_trust_at_each_dispatch",
+                              "test_default_retry_retires_only_unfinished_recommendations",
+                              "test_an_explicit_choice_keeps_the_source_view_it_was_made_in")
+                      + tests("reset_starter_landing",
+                              "test_an_owner_uninstall_retires_the_resets_unsettled_item_and_its_bound_card",
+                              "test_an_uninstall_queued_before_the_starter_job_withdraws_its_choice_inside_the_lane",
+                              "test_the_durable_uninstall_mark_withdraws_a_choice_the_marker_never_noted",
+                              "test_a_namesake_from_a_proven_other_source_is_neither_withdrawn_nor_refused")
+                      + tests("reset_starter_landing", "test_native_seed_after_reset_uses_verified_release_and_new_basis",
+                              "test_default_can_finish_only_its_published_directory",
+                              "test_the_builtin_catalog_offers_the_release_its_landing_copies",
+                              "test_a_review_retry_of_a_builtin_landing_ignores_the_bundles_import_cache",
+                              "test_a_hidden_kept_builtin_is_never_reseeded_over",
+                              "test_a_starter_record_is_written_only_while_its_folder_is_still_its_own",
+                              "test_a_reset_landing_resumes_its_own_release_after_the_catalog_moved_on",
+                              "test_a_folder_named_by_its_entry_is_checked_before_its_landing")
+                      + tests("skill_source_lifecycle",
+                              "test_builtin_installs_through_the_builtin_source_and_is_not_resurrected")
+                      + tests("skill_install_checks", "test_builtin_from_review_row_keeps_recorded_self_check")
+                      + tests("skill_enable_dependencies", "test_a_removed_built_in_that_later_turns_on_by_default_is_not_installed_again",
+                              "test_the_startup_pass_readies_every_skill_that_should_be_on_and_leaves_the_rest_alone",
+                              "test_an_accepted_install_turns_on_only_after_its_packages_succeeded",
+                              "test_both_removers_admit_by_the_listing_word")
+                      + tests("persistence_inventory") + tests("architecture_r1_contracts")
+                      + tests("skill_source_documentation")  # architecture_facts already runs in the structure lane
+                      + tests("skill_update_retention", "test_startup_restores_landing_before_new_install_record",
+                              "test_update_landing_failure_restores_with_landing_reason",
+                              "test_update_keeps_the_previous_payload_with_its_links",
+                              "test_failed_snapshot_changes_nothing_and_reloads_a_live_extension")
+                      + tests("skill_discovery_reuse")
+                      + tests("skill_publish_preflight",
+                              "test_manifestless_container_with_manifested_children_is_not_selected",
+                              "test_manifestless_target_participates_in_hidden_identity_collision",
+                              "test_manifestless_bucket_is_unknown_and_seeded_native_stays_unsupported"))
+              # This proof requires every selected case to pass; disclose only the platform-bound omissions.
+              omit = {}
+              if system == "Windows":
+                  omit.update(dict.fromkeys(tests(name_cases, "test_direct_package_does_not_have_its_payload_walked_to_claim_another_name"),
+                                            "requires a real dangling directory symlink; covered on Linux and macOS"))
+                  omit.update(dict.fromkeys(tests(name_cases, *(
+                      f"test_builtin_fallback_never_cleans_up_someone_elses_directory[{case}]" for case in
+                      ("preexisting_empty", "claim_gained_payload", "claim_replaced", "rename_failed"))),
+                      "POSIX-only fallback; Windows still checks that EINVAL places nothing"))
+              outcomes = [run("builtin", 140 if mac else 450 if linux else 210, targets, excluded=omit)]
+
+          if linux:
+              structure = [path for name in ("docs_sync", "architecture_facts", "domain_manifest", "domain_report",
+                                             "generated_inventories", "module_handle_extraction") for path in tests(name)]
+              outcomes.append(run("structure", 180, structure))
+              # All three marker-owning modules at the reviewed base: do not collect the whole battery.
+              size = [path for name in ("reference_book_budgets", "repo_health_smoke", "smoke") for path in tests(name)]
+              outcomes.append(run("size", 700, size, ["-m", "size_ratchet"], count=11))
+          raise SystemExit(0 if all(outcomes) else 1)
+          PY
+      - name: Retain safe identity and pytest outcomes, including partial evidence
+        if: ${{ !cancelled() && steps.bind.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: native-context-report-windows
-          path: ${{ runner.temp }}/native-context-report/
+          name: d13-${{ inputs.suite }}-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/d13-skills-evidence/identity.md
+            ${{ runner.temp }}/d13-skills-evidence/*-status.json
+            ${{ runner.temp }}/d13-skills-evidence/*/results.json
+            ${{ runner.temp }}/d13-skills-evidence/*/events.jsonl
           if-no-files-found: error
+          retention-days: 7
