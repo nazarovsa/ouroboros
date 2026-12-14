@@ -1,130 +1,689 @@
-# The desktop window on a real Windows desktop.
-#
-# WHAT A GREEN CHECK HERE SAYS. On a hosted Windows runner, at the display size this
-# job sets and 100 % scale, a real pywebview window asked for more than its screen
-# shows opens outside the screen's working area without the launcher's fit and inside
-# it with the fit (ouroboros/launcher_window_chrome.py `fit_to_work_area`). The job
-# summary prints both measurements. It does NOT say anything about another display
-# scale (a hosted runner cannot change its DPI, so 125 % and 150 % stay unmeasured),
-# and it runs only the fit's resize: a minimum larger than the screen (WinForms
-# itself limits it on a one-screen runner), the move of a form that hangs over an
-# edge and a form Windows opened maximized are covered by the stand-in test alone.
-# A separate job shows the shipped page in a real EdgeChromium window, served by a
-# fixture server with no optional skill installed, and presses Dashboard > Logs
-# "Open recent requests" beside the populated rail and Clear, measuring the band
-# before and after. In the separate Beautiful Context window over an invented
-# local archive it checks the selected project's requests, comparison,
-# token receipt wording and clearing of the comparison on a room switch. Its
-# screenshots and JUnit describe that run, not the installed app or a live provider.
-#
-# WHY ITS OWN WORKFLOW. The test lanes of ci.yml install no desktop packages (the
-# `test` profile of .github/actions/setup-python-env has no `desktop` extra), so the
-# home test's native case skips there on every OS. Installing pywebview into every
-# test job would change what all of them import. Each job here installs the
-# `build` profile, which carries the `desktop` extra, and runs one named case;
-# a skip is a failure here, since a skipped case proves nothing.
-#
-# WHEN. On request and on every `v*` release tag, as the owner chose for cloud tests
-# (2026-10-16, the header of ci.yml): never on a branch push or a pull request. A tag
-# is where a changed pywebview or pythonnet pin is measured again; whoever changes
-# them between tags runs this by hand (`gh workflow run desktop-window.yml --ref
-# <branch>` once the default branch carries the file). Only synthetic local data
-# and test evidence are written, on the runner.
-name: Desktop window (Windows)
+# Disposable hosted QA overlay, to replace .github/workflows/desktop-window.yml ONLY on the QA branch.
+# Never merge this overlay. The product commit, its base and the QA commit are separate identities.
+name: D13 checkout identity and assisted recovery (R5)
 
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
+    inputs:
+      product_sha:
+        description: Full SHA of the reviewed product commit (the overlay's sole parent)
+        required: true
+        type: string
+      product_tree:
+        description: Full tree ID of that independently reviewed product
+        required: true
+        type: string
+      base_sha:
+        description: Full SHA of the product's sole parent in public ouroboros history
+        required: true
+        type: string
 
 permissions:
   contents: read
 
-concurrency:
-  group: desktop-window-${{ github.sha }}
-  cancel-in-progress: true
-
 jobs:
-  native-window:
-    name: native window fits its screen (Windows, 100 %)
-    runs-on: windows-latest
-    timeout-minutes: 30
+  checkout-and-recovery:
+    name: Checkout and recovery / ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 125 || 60 }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      D13_PRODUCT: ${{ inputs.product_sha }}
+      D13_TREE: ${{ inputs.product_tree }}
+      D13_BASE: ${{ inputs.base_sha }}
+      D13_WORKFLOW: ${{ github.workflow_sha }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: ./.github/actions/setup-python-env
-        with:
-          profile: build
-          interpreter: shipped  # the Python the packaged launcher and its window run on
-      # The laptop of razzant/ouroboros#3204. A runner that refuses the size keeps its
-      # own: the case below measures whatever screen it gets and prints it.
-      - name: Set the display to 1366x768
-        shell: pwsh
+      - name: Admit only an explicit dispatch of the hosted QA branch
         run: |
-          try { Set-DisplayResolution -Width 1366 -Height 768 -Force } catch { Write-Host "display size kept: $_" }
-          Add-Type -AssemblyName System.Windows.Forms
-          $screen = [System.Windows.Forms.Screen]::PrimaryScreen
-          Write-Host "screen $($screen.Bounds.Width)x$($screen.Bounds.Height), working area $($screen.WorkingArea.Width)x$($screen.WorkingArea.Height)"
-      - name: Open a real oversized window without and with the fit
-        shell: pwsh
+          [[ "$GITHUB_REPOSITORY" == razzant/ouroboros && "$GITHUB_EVENT_NAME" == workflow_dispatch &&
+             "$GITHUB_REF" =~ ^refs/heads/qa-d13-[A-Za-z0-9][A-Za-z0-9._-]*$ && "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          [[ "$GITHUB_WORKFLOW_REF" == "$GITHUB_REPOSITORY/.github/workflows/desktop-window.yml@$GITHUB_REF" ]]
+          for actor in "$GITHUB_ACTOR" "$GITHUB_TRIGGERING_ACTOR"; do
+            [[ "$actor" == razzant || "$actor" == ouroboros-agent ]]
+          done
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ && "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+          for oid in "$GITHUB_SHA" "$D13_WORKFLOW" "$D13_PRODUCT" "$D13_TREE" "$D13_BASE"; do
+            [[ "$oid" =~ ^[0-9a-f]{40}$ ]]
+          done
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         env:
-          PYTHONUTF8: '1'
-          OUROBOROS_WINDOWS_DESKTOP_QA: '1'  # the case opens real windows: opt-in everywhere else
-        run: |
-          python -m pytest -o addopts="" -o junit_family=xunit1 -q -rs -s -p no:randomly --junitxml=native-window.xml `
-            "tests/test_launcher_window_chrome.py::test_on_windows_a_real_oversized_window_opens_inside_its_screen_only_with_the_fit"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          [xml]$report = Get-Content native-window.xml
-          $suite = $report.SelectSingleNode('//testsuite')
-          $measured = $report.SelectSingleNode('//property[@name="form_and_working_area_ltrb"]')
-          if ([int]$suite.tests -ne 1 -or [int]$suite.skipped -ne 0 -or -not $measured) {
-            Write-Host "::error::the native case did not run: tests=$($suite.tests) skipped=$($suite.skipped)"
-            exit 1
-          }
-          "### A real window on Windows, left/top/right/bottom`n`n``````json`n$($measured.value)`n``````" >> $env:GITHUB_STEP_SUMMARY
-
-  native-context-report:
-    name: Beautiful Context offline window (Windows WebView2)
-    runs-on: windows-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
         with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
-      - uses: ./.github/actions/setup-python-env
-        with:
-          profile: build
-          interpreter: shipped
-      - name: Compare two requests and switch rooms in the native viewer
-        shell: pwsh
-        env:
-          PYTHONUTF8: '1'
-          OUROBOROS_WINDOWS_DESKTOP_QA: '1'
-          OUROBOROS_CONTEXT_REPORT_QA_ARTIFACT_DIR: ${{ runner.temp }}/native-context-report
+      - name: Bind the overlay, reviewed tree and public base; detach at the clean product
+        id: bind
         run: |
-          $evidence = $env:OUROBOROS_CONTEXT_REPORT_QA_ARTIFACT_DIR
-          New-Item -ItemType Directory -Force -Path $evidence | Out-Null
-          $xml = Join-Path $evidence 'native-context-report.xml'
-          python -m pytest -o addopts="" -o junit_family=xunit1 -q -rs -s -p no:randomly "--junitxml=$xml" `
-            'tests/test_context_report_native_window.py::test_native_beautiful_context_switches_to_single_request_project'
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          [xml]$report = Get-Content -Raw -Encoding UTF8 $xml
-          $suite = $report.SelectSingleNode('//testsuite')
-          $measured = $report.SelectSingleNode('//testcase/properties/property[@name="native_context_report"]')
-          if ([int]$suite.tests -ne 1 -or [int]$suite.skipped -ne 0 -or -not $measured) {
-            Write-Host "::error::the native viewer case did not run: tests=$($suite.tests) skipped=$($suite.skipped)"
-            exit 1
+          qa=$(git rev-parse HEAD)
+          [[ "$qa" == "$GITHUB_SHA" && "$qa" == "$D13_WORKFLOW" ]]
+          [[ "$(git rev-list --parents -n 1 "$qa")" == "$qa $D13_PRODUCT" ]]
+          [[ "$(git rev-list --parents -n 1 "$D13_PRODUCT")" == "$D13_PRODUCT $D13_BASE" ]]
+          [[ "$(git rev-parse "$D13_PRODUCT^{tree}")" == "$D13_TREE" ]]
+          public=$(git rev-parse refs/remotes/origin/ouroboros)
+          git merge-base --is-ancestor "$D13_BASE" "$public"
+          git diff --quiet "$D13_BASE" "$D13_PRODUCT" -- .github
+          overlay=.github/workflows/desktop-window.yml
+          [[ "$(git diff --no-ext-diff --no-renames --name-status "$D13_PRODUCT" "$qa")" == $'M\t.github/workflows/desktop-window.yml' ]]
+          [[ "$(git ls-tree "$D13_PRODUCT" -- "$overlay" | cut -d' ' -f1-2)" == '100644 blob' ]]
+          [[ "$(git ls-tree "$qa" -- "$overlay" | cut -d' ' -f1-2)" == '100644 blob' ]]
+          qa_digest=$(git show "$qa:$overlay" | sha256sum)
+          product_workflow_digest=$(git show "$D13_PRODUCT:$overlay" | sha256sum)
+          git config --local core.autocrlf false
+          git switch --detach "$D13_PRODUCT"
+          [[ "$(git rev-parse HEAD)" == "$D13_PRODUCT" && "$(git rev-parse 'HEAD^{tree}')" == "$D13_TREE" ]]
+          status=$(GIT_OPTIONAL_LOCKS=0 git status --porcelain --untracked-files=all)
+          [[ -z "$status" ]]
+          mkdir "$RUNNER_TEMP/d13-evidence"
+          printf 'Runner: %s (hosted)\n\nQA branch: `%s`; run: `%s/%s`; QA commit: `%s`; overlay SHA-256: `%s`\n\nClean product: `%s` (tree `%s`); original workflow SHA-256: `%s`\n\nBase: `%s`, ancestor of public ouroboros `%s`\n' \
+            "$RUNNER_OS" "$GITHUB_REF" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$qa" "${qa_digest%% *}" \
+            "$D13_PRODUCT" "$D13_TREE" "${product_workflow_digest%% *}" "$D13_BASE" "$public" |
+            tee "$RUNNER_TEMP/d13-evidence/identity.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: ./.github/actions/setup-python-env
+        id: setup
+        timeout-minutes: 12
+        with:
+          profile: test
+          interpreter: shipped
+          install-project: 'false'
+      - name: Install pinned Node and locked Chromium and WebKit (Linux browser fixtures only)
+        id: browsers
+        if: runner.os == 'Linux'
+        timeout-minutes: 28
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/d13-browsers
+        run: .venv/bin/python -I -S scripts/ci_browser_install.py --pinned-node --attempt-seconds 300 chromium webkit
+      - name: Run focused checks once on the reviewed product and reconcile evidence
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        timeout-minutes: ${{ runner.os == 'Linux' && 76 || 39 }}
+        env:
+          D13_BROWSERS: ${{ steps.browsers.outcome }}
+        run: |
+          python=.venv/bin/python
+          if [[ "$RUNNER_OS" == Windows ]]; then python=.venv/Scripts/python.exe; fi
+          "$python" -I -S - <<'PY'
+          from collections import Counter
+          from hashlib import sha256
+          import json
+          import os
+          import re
+          from pathlib import Path
+          import subprocess
+          import sys
+
+          def tests(file, *nodes):
+              path = f"tests/test_{file}.py"
+              return [f"{path}::{node}" for node in nodes] if nodes else [path]
+
+          linux = os.environ["RUNNER_OS"] == "Linux"
+          product, tree, base = (os.environ[key] for key in ("D13_PRODUCT", "D13_TREE", "D13_BASE"))
+          run_id, attempt = (os.environ[key] for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"))
+          identity = {"sha": product, "run_id": run_id, "run_attempt": attempt}
+          evidence = Path(os.environ["RUNNER_TEMP"]) / "d13-evidence"
+          private = evidence.parent / "d13-private"
+          ordinary = ["-m", "not integration and not credential_required and not browser and not ui_browser "
+                             "and not ui_browser_docker and not portable_detail and not skill_smoke and not size_ratchet"]
+          # Name exactly the platform cases that cannot be credited on this runner.
+          boot_excluded = (tests("platform_guard", "test_win32_lock_and_unlock_share_the_same_overlapped_abi") if linux else
+                           tests("git_selection", "test_boot_checkout_requires_a_complete_local_admin_binding[backlink-fifo]")
+                           + tests("bootstrap_launcher_authority",
+                                   "test_supervisor_boot_cannot_write_to_the_enclosing_repository[linked-newline-admin]",
+                                   "test_supervisor_boot_cannot_write_to_the_enclosing_repository[archive-hook]"))
+          boot = (
+              tests("git_selection", "test_boot_checkout_requires_a_complete_local_admin_binding",
+                    "test_the_choice_survives_worker_path_setup_and_bootstrap_dispatch",
+                    "test_real_installed_git_selection_survives_cwd_change", "test_checkout_head_observation_is_not_an_implicit_success")
+              + tests("bootstrap_launcher_authority") + tests("platform_guard")
+              + tests("launcher_bootstrap_capture")  # Includes both #5408 decode paths (without PYTHONUTF8).
+              + tests("launcher_source_handoff", "test_windows_warm_source_handoff_keeps_the_original_seed_and_marker")
+              + tests("launcher_startup_quit", "test_the_windows_box_before_pywebview_names_the_real_launcher_log",
+                      "test_windows_handoff_losing_the_lock_can_show_a_notice_without_pywebview",
+                      "test_windows_source_webview_preflight_stays_between_panic_and_server")
+              + tests("launcher_windows_identity", "test_packaged_source_webview2_selects_only_the_verified_managed_pair",
+                      "test_webview2_assembly_pin_matches_the_windows_builds_locked_desktop_dependency")
+              + tests("launcher_sync", "test_managed_boot_leaves_an_unverified_checkout_and_its_enclosing_repo_alone")
+              + tests("boot_dependency_sync", "test_checkout_wipes_bytecode_only_when_head_moved")
+              + tests("colab_bootstrap", "test_colab_refuses_empty_local_git_before_falling_into_outer_repository",
+                      "test_colab_official_fetch_preserves_a_separate_push_address",
+                      "test_colab_takes_origin_for_the_update_source_only_on_the_same_server",
+                      "test_personal_origin_restore_uses_its_bounded_fetch_not_the_latest_check")
+              + tests("repo_remotes", "test_colab_only_restores_the_previously_chosen_copy")
+              + tests("body_adoption_consumers", "test_switched_adoption_is_not_superseded_when_head_cannot_be_read",
+                      "test_managed_boot_right_after_a_switch_does_not_reset_or_clean_the_checkout")
+              + tests("server_shutdown", "test_boot_update_check_notifies_the_live_ui",
+                      "test_ordinary_restart_disarms_orphan_update_intent", "test_update_finalizer_waits_for_real_supervisor_outcome")
+              + tests("server_shutdown", *(f"test_boot_without_git_proof_releases_updates_but_not_the_recovery_point[{reason}]"
+                    for reason in ("unknown_assisted_state", "git_checkout_unverified", "no pending update")))
+              + tests("update_letter", "test_boot_check_records_the_facts_before_the_readiness_broadcast"))
+          colab_notebook = (tests("colab_bootstrap", "test_quickstart_refuses_before_prechannel_fetch_or_settings",
+                                  "test_quickstart_uses_drive_choice_on_a_clean_checkout")
+                            + tests("recovery_point", "test_colab_recovery_point_follows_only_a_ready_smoked_generation"))
+          colab_posix = tests("colab_recovery_choice_completion", "test_confirmed_colab_copy_is_saved_before_the_same_pending_update_finishes")
+          boot += colab_notebook
+          if linux:
+              boot += (tests("bootstrap_mounts", "test_existing_checkout_on_mount_is_kept") + colab_posix)
+          boot += tests("detached_head_branch_repair", "test_source_bootstrap_reaches_real_pull_and_adoption_consumers")
+
+          source_git = tests("skill_source_git",
+                             "test_stale_skill_cache_does_not_fetch_into_its_enclosing_repository",
+                             "test_independent_source_cache_keeps_working_under_inherited_git_paths",
+                             "test_source_checkout_preserves_release_bytes_with_host_autocrlf",
+                             "test_cached_pointer_repairs_crlf_without_network", "test_source_checkout_keeps_repository_authored_attributes",
+                             "test_fetch_credentials_are_scoped_to_github_https", "test_stale_token_does_not_break_public_reads",
+                             "test_only_authentication_refusals_retry_once_with_a_configured_token",
+                             "test_token_retry_never_asks_this_computers_credential_helpers",
+                             "test_fetch_errors_redact_credentials_from_messages_logs_and_cache")
+          source_excluded = [] if linux else tests("skill_source_git", "test_stale_skill_cache_does_not_fetch_into_its_enclosing_repository[symlink]")
+
+          # Real temporary repositories for checkout identity and recovery; promotion publishes only to a fake/local target.
+          commands = (
+              tests("git_ops_recovery", "test_promotion_checks_the_scoped_worktree_and_recovery_log_checks_its_own",
+                    "test_update_status_rechecks_the_checkout_when_there_was_no_boot_hold",
+                    "test_promotion_push_uses_captured_sha_when_dev_advances", "test_event_promotion_refuses_while_managed_update_is_active",
+                    "test_stable_push_keeps_the_destination_seen_before_local_promotion")
+              + tests("git_ops_managed_update", "test_compute_managed_update_status_passive_does_not_ensure_remote",
+                      "test_prepare_managed_update_preserves_dev_branch_not_current_head", "test_prepare_managed_update_blocks_when_ahead_check_fails",
+                      "test_a_source_checkout_refuses_a_broken_restart_and_changes_nothing",
+                      "test_restore_is_not_undone_by_the_restart_that_follows_it",
+                      "test_checkout_and_reset_keeps_bundled_sha_on_first_managed_bootstrap",
+                      "test_ensure_official_update_remote_uses_manifest_remote_name",
+                      "test_ensure_official_update_remote_honors_configured_source_across_cycles",
+                      "test_ensure_official_update_remote_blank_configured_source_defaults",
+                      "test_former_official_home_updates_from_the_official_repository")
+              + tests("git_ops_checkout_reset", *(
+                  f"test_checkout_and_reset_{name}" for name in (
+                      "applies_explicit_update_intent", "blocks_when_status_read_is_unreadable", "blocks_on_unreadable_merge_head",
+                      "blocks_on_merge_in_progress", "blocks_when_rescue_snapshot_fails", "blocks_when_untracked_rescue_is_truncated",
+                      "blocks_when_update_ahead_check_fails", "cleans_untracked_after_managed_restart_rescue", "continues_when_fetch_fails",
+                      "does_not_rescue_for_only_managed_ahead_commits", "invalid_update_intent_never_falls_back_to_branch_tip",
+                      "preserves_ahead_head_before_update_intent", "preserves_local_head_on_managed_restart",
+                      "rejects_orphan_or_mismatched_update_intent", "rejects_target_without_constitution",
+                      "retries_an_old_index_lock_without_removing_it", "blocks_clean_merge_in_linked_worktree")))
+              + tests("git_ops_default_roots", "test_record_checkout_facts_and_state_respect_split_git_ops_drive_root",
+                      "test_checkout_bookkeeping_follows_one_decision_on_the_operation_pair")
+              + tests("git_ops_rescue_snapshot", "test_local_version_tag_refuses_discovery_of_the_enclosing_repo",
+                      "test_ensure_local_version_tag_accepts_rc_versions")
+              + tests("update_check_duty", "test_probe_does_not_start_while_a_check_runs",
+                      "test_passive_read_never_fetches_and_a_missing_probe_store_leaves_its_facts_unresolved")
+              + tests("update_status_cache", "test_passive_payload_projects_letter_without_writing_it",
+                      "test_fetching_payload_writes_the_letter_through_the_one_seam", "test_passive_status_rejects_cache_from_previous_channel",
+                      "test_assisted_recovery_status_projects_only_the_active_hold", "test_channel_and_branch_share_one_settings_read",
+                      "test_failed_divergence_check_mints_no_checked_at", "test_failed_remote_check_is_typed_not_reported_as_current",
+                      "test_gateway_preserves_optional_local_content_facts", "test_passive_overlay_recomputes_availability_after_head_rollback",
+                      "test_passive_read_hides_checked_at_when_cached_tip_is_unresolvable", "test_passive_status_exposes_cache_checked_at_without_from_cache",
+                      "test_passive_status_rejects_consumed_target", "test_passive_status_uses_cache_only_for_same_target_identity",
+                      "test_payload_carries_minimal_update_tx_projection", "test_pending_local_work_is_projected_without_exposing_raw_transaction",
+                      "test_status_exposes_official_repo_url_from_remote")
+              + tests("update_preconditions", "test_restore_refuses_to_use_an_enclosing_checkout", "test_absent_lock_is_observed_without_creating_one")
+              + tests("update_apply_routing", "test_manual_restore_uses_writer_fence_before_reset")
+              + tests("manual_restart_execution", "test_assisted_update_refusal_still_refuses_before_any_stop",
+                      "test_checkout_refusal_leaves_the_server_intact")
+              + tests("deployment_policy_body", "test_a_pending_authority_switch_waits_untouched",
+                      "test_a_recorded_update_is_neither_finalized_nor_rolled_back_at_boot",
+                      "test_an_update_left_mid_merge_defers_a_restart_and_says_who_resolves_it",
+                      "test_saving_a_recovery_point_refuses_on_both_doors"))
+
+          # The retained legacy marker case uses a synthetic temporary Git repo, never an older rollout or a live profile.
+          recovery = (
+              tests("update_flow_composition", "test_legacy_pre_redesign_tx_boots_resumes_and_verifies")
+              + tests("update_merge_assisted", "test_materialize_projects_version_to_target_and_pins_m0",
+                      "test_boot_keeps_an_assisted_merge_resolved_to_ours", "test_boot_does_not_spend_or_discard_an_assisted_resolution_on_unknown_git",
+                      "test_unproved_boot_never_dispatches_a_saved_resolver", "test_boot_does_not_rematerialize_a_paused_assisted_merge_with_no_marker",
+                      "test_boot_rematerialize_rescues_dirty_work_and_points_resolver_at_it", "test_boot_rematerialize_uses_actual_conflicts_after_projection",
+                      "test_boot_diverged_abandon_restores_the_stash", "test_boot_diverged_does_not_apply_the_stash_to_another_branch",
+                      "test_boot_cap_rollback_rescues_before_reset", "test_unverified_assisted_checkout_cannot_be_rolled_back",
+                      "test_orphan_rollback_rescues_uncommitted_resolutions", "test_boot_resume_does_not_enqueue_a_duplicate_assisted_resolver",
+                      "test_marker_gate_accepts_staged_deletion_and_binary_blob", "test_staged_marker_batch_keeps_binary_and_unusual_filename_bytes",
+                      "test_rollback_on_clean_tree_creates_no_rescue")
+              + tests("managed_commit_pause", "test_managed_pause_retains_commit_and_resumes_unfinished_gates",
+                      "test_managed_resume_does_not_authorize_changed_subject_or_other_resolver",
+                      "test_explicit_stop_of_paused_managed_resolver_keeps_existing_rollback",
+                      "test_managed_pause_before_commit_keeps_precommit_resolution", "test_managed_resume_never_reads_or_rewrites_new_commit_review_custody")
+              + tests("project_authority_outages", "test_assisted_resolver_recovers_same_id_after_restore_scope_hold",
+                      "test_boot_fences_saved_assisted_resolver_until_current_proof[dispatch]",
+                      "test_boot_fences_saved_assisted_resolver_until_current_proof[resume]",
+                      "test_boot_recovery_claims_no_resume_until_its_resolver_is_admitted[bindings]",
+                      "test_boot_recovery_claims_no_resume_until_its_resolver_is_admitted[result]",
+                      "test_boot_recovery_resumes_a_resolver_restored_from_its_claimed_handoff_once",
+                      "test_assisted_apply_reports_started_only_for_an_admitted_resolver[healthy]",
+                      "test_assisted_apply_reports_started_only_for_an_admitted_resolver[torn]")
+              + tests("display_projections", *(f"test_the_restart_census_takes_the_last_pass_before_the_store_switch[{ending}-{first}]"
+                    for ending in ("pass-stands", "pass-ends") for first in ("census", "teardown")))
+              + tests("update_assisted_resume")
+              + tests("update_tx_nminus1_shim", "test_n_minus_1_assisted_resolution_resumes_and_upgrades_the_marker",
+                      "test_n_minus_1_pending_boot_smoke_finalizes_on_healthy_boot", "test_future_schema_marker_fails_closed_everywhere")
+              + tests("update_tx_corrupt_quarantine", "test_corrupt_marker_is_quarantined_on_boot_and_reopens_admission",
+                      "test_corrupt_marker_over_inflight_merge_stays_fail_closed")
+              + tests("update_attempt_consumers", "test_a_raised_rollback_is_reported_without_reclassifying_other_boot_failures",
+                      "test_a_failed_rematerialization_keeps_its_cause_apart_from_the_rollback_failure",
+                      "test_failed_boot_unwind_is_a_known_failure_until_the_restored_generation")
+              + tests("update_readiness_hold", "test_a_boot_resume_holds_the_window_from_its_proof_through_staging_or_its_rollback")
+              + tests("update_abort_retention", "test_active_assisted_pool_dispatches_only_its_authorized_resolver",
+                      "test_boot_recovery_resumes_once_every_child_imported_or_unwinds_for_the_owner")
+              + tests("update_apply_routing", "test_durable_assisted_tx_keeps_pending_tasks_behind_the_writer_gate")
+              + tests("update_progress", "test_progress_is_passive_and_stage_notifications_are_not_boot_ready",
+                      "test_a_restarted_server_reads_the_attempt_and_names_a_missing_conclusion")
+              + tests("server_shutdown", "test_restart_deferred_while_assisted_merge_is_being_resolved")
+              + tests("host_notice", "test_a_second_boot_after_a_rollback_and_a_deferred_rollback_say_what_happened")
+              + tests("preflight_runner", "test_a_gate_blocked_update_tx_is_never_promoted_by_boot_recovery")
+              + tests("room_history_reader", "test_boot_smoke_rollback_pairs_history_with_its_actual_exit"))
+          if linux:
+              recovery += (
+                  tests("update_tx_corrupt_quarantine", "test_unreadable_marker_is_left_in_place_fail_closed")
+                  + tests("update_stash_recovery", "test_crash_between_apply_and_marker_uses_old_reader_refusal_then_new_reader_handoff",
+                          "test_boot_rollback_restored_work_survives_its_required_restart")
+                  + tests("store_switch", "test_a_target_with_the_store_switches_without_an_export"))
+
+          # #5405 overlap at commit staging, exact-subject custody and owner words. Not a repeat of all #5405 tests.
+          review = (
+              tests("commit_index", "test_nested_review_wave_restores_outer_retry_state",
+                    "test_the_managed_repair_after_the_shared_unstage_keeps_its_target")
+              + tests("managed_review_subject", "test_clean_ours_resolution_reaches_normal_review_with_both_parents",
+                      "test_non_managed_capture_is_byte_identical")
+              + tests("review_explicit_continuation", "test_a_commit_continuation_continues_the_old_frozen_subject_and_never_commits_by_itself",
+                      "test_unchanged_commit_continuation_can_leave_the_wait_without_leaving_its_reviewer",
+                      "test_a_rejoin_whose_recorded_reader_read_live_files_keeps_the_synchronous_wait",
+                      "test_a_gate_continuation_on_the_reviewed_bytes_posts_with_every_paged_view",
+                      "test_own_recovered_commit_successor_hears_mail_but_read_only_collection_never_sends",
+                      "test_plain_collection_of_entered_continuation_yields_to_two_messages",
+                      "test_mail_returns_the_author_from_a_mixed_wave_whose_owed_replay_has_no_operation_of_its_own",
+                      "test_an_exact_gate_continuation_left_unobserved_keeps_its_checkout_until_its_seat_settles"))
+          # One case per recorded import order, with both preloaded-policy controls. Synthetic child processes, no engine.
+          imports = tests("update_owner_conversation", "test_update_recovery_uses_preloaded_policy_after_real_git_conflict",
+                          *(f"test_fix_map_import_after_live_merge_reaches_resolvers_first_request[{order}]" for order in
+                            ("legacy-order", "assisted-warm", "view-job-entry")))
+          view_job_controls = tests("memory_view_job", "test_a_job_delivers_the_view_this_process_would_capture",
+                                    "test_a_pool_workers_context_build_holds_the_jobs_view")
+
+          # Restore only CI identity and pairwise size facts after safe_test scrubs the environment.
+          bridge = '''
+          import os, subprocess, sys
+          product, tree, run, attempt, base, lane = sys.argv[1:7]
+          def git(*args):
+              return subprocess.check_output(['git', *args], env=dict(os.environ, GIT_OPTIONAL_LOCKS='0'))
+          if (git('rev-parse', 'HEAD', 'HEAD^{tree}').decode('ascii').splitlines() != [product, tree]
+              or git('status', '--porcelain', '--untracked-files=all')):
+              raise SystemExit('Test subject did not match clean product tree')
+          env = dict(os.environ, GITHUB_SHA=product, GITHUB_RUN_ID=run, GITHUB_RUN_ATTEMPT=attempt)
+          if lane == 'size':
+              env.update(OURO_SIZE_RATCHET_BASE_REF=base, OURO_BOOK_GROWTH_MODE='block')
+          raise SystemExit(subprocess.call([sys.executable, '-m', 'pytest', *sys.argv[7:]], env=env))
+          '''
+
+          def git(*args):
+              return subprocess.check_output(["git", *args], env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
+
+          def clean_product():
+              return (git("rev-parse", "HEAD", "HEAD^{tree}").decode("ascii").splitlines() == [product, tree]
+                      and not git("status", "--porcelain", "--untracked-files=all"))
+
+          def plan_identity():
+              paths = sorted(git("diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", base, product).split(b"\0")[:-1])
+              digest = sha256(b"\0".join(paths) + b"\0").hexdigest()
+              # The selector audit was against this exact set of changed paths. Do not let drift silently drop coverage.
+              return {"proof": "passed" if len(paths) == 89 and digest ==
+                      "d980d2964bfbc5d9ae1f30e656a54580e0ad85e76c5d6f24b236554e6d4b1670" and clean_product()
+                      else "changed_path_set_unreviewed", "paths": [os.fsdecode(path) for path in paths],
+                      "path_set_sha256": digest, "git_version": git("--version").decode("ascii").strip()}
+
+          def custody(lane):
+              entries = sorted((private / lane).glob("run-*/result.json"))
+              if len(entries) != 1:
+                  return {"observed": False}
+              try:
+                  terminal = json.loads(entries[0].read_bytes())
+                  source = json.loads((entries[0].parent / "source" / "source.json").read_bytes())
+                  gaps = [name for name in ("stopped", "containment_error", "launch_error", "source_gap",
+                                           "evidence_fallback", "evidence_error") if name not in terminal or terminal[name]]
+                  return {"observed": True, "gaps": gaps, "execution": terminal["execution"],
+                          "returncode": terminal["returncode"], "source_matches": source["head"] == product
+                          and source["source_snapshot"] == "complete" and source["worktree"]["tree"] == tree
+                          and source["index"]["tree"] == tree}
+              except (OSError, ValueError, KeyError, TypeError):
+                  return {"observed": False}
+
+          def custody_ok(facts):
+              return (facts["observed"] and not facts["gaps"] and facts["execution"] == "executed"
+                      and facts["returncode"] == 0 and facts["source_matches"])
+
+          def write_status(lane, report):
+              report.update(github=identity, tree=tree, base=base, qa_sha=os.environ["D13_WORKFLOW"],
+                            platform=os.environ["RUNNER_OS"])
+              (evidence / f"{lane}-status.json").write_text(json.dumps(report, sort_keys=True) + "\n", encoding="utf-8")
+              print(lane, report, flush=True)
+              return report["proof"] == "passed"
+
+          already_selected = set()
+
+          def matches(node, selector):
+              return node == selector or node.startswith((selector + "[", selector + "::"))
+
+          def run(lane, seconds, flags, targets, excluded=(), count=None, counts=None):
+              out = evidence / lane
+              report = {"producer_exit": None, "proof": "checkout_not_clean", "selectors": targets,
+                        "excluded_platform_nodes": list(excluded), "expected_count": count}
+              if not clean_product():
+                  return write_status(lane, report)
+              if len(set(targets)) != len(targets) or any(not any(matches(node, target) for target in targets) for node in excluded):
+                  report["proof"] = "invalid_selector_plan"
+                  return write_status(lane, report)
+              env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+              if lane == "browser":
+                  env.update(OUROBOROS_RUN_UI_SMOKE="1", OUROBOROS_EXPECT_BROWSER_ENGINES="chromium,webkit",
+                             PLAYWRIGHT_BROWSERS_PATH=str(evidence.parent / "d13-browsers"),
+                             PLAYWRIGHT_NODEJS_PATH=str(Path.cwd() / "node-standalone/bin/node"))
+              report["producer_exit"] = subprocess.call([
+                  sys.executable, "-I", "-S", "scripts/safe_test.py", "--timeout", str(seconds),
+                  "--evidence-dir", str(private / lane), "--",
+                  sys.executable, "-c", bridge, product, tree, run_id, attempt, base, lane,
+                  "-o", "addopts=", "-p", "no:xdist", "-p", "no:cacheprovider", "-p", "no:randomly", "-q", "--tb=short",
+                  "--ci-evidence-dir", str(out), *flags, *(f"--deselect={node}" for node in excluded), *targets], env=env)
+              report["safe_test"] = custody(lane)
+              try:
+                  result = (out / "results.json").read_bytes()
+                  report["results_sha256"] = sha256(result).hexdigest()
+                  journal = (out / "events.jsonl").read_bytes()
+                  report["events_sha256"] = sha256(journal).hexdigest()
+                  data = json.loads(result)
+                  header, *events = [json.loads(line) for line in journal.splitlines()]
+                  selected = data["selected_nodeids"]
+                  wanted = Counter((node, phase) for node in selected for phase in ("setup", "call", "teardown"))
+                  actual = Counter((row["nodeid"], row["phase"]) for row in data["reports"] if not row.get("is_subtest"))
+                  journal_reports = [row for row in events if row["event"] == "report"]
+                  def phases(rows):
+                      return Counter((row["nodeid"], row["phase"], row["outcome"], row.get("wasxfail"), bool(row.get("is_subtest")))
+                                     for row in rows)
+                  nonpassing = sum(row["outcome"] != "passed" or row.get("wasxfail") is not None for row in data["reports"])
+                  missing = [target for target in targets if not any(matches(node, target) for node in selected)]
+                  unexpected = [node for node in selected if not any(matches(node, target) for target in targets)]
+                  param_gaps = {target: {"wanted": want, "seen": seen} for target, want in (counts or {}).items()
+                                if (seen := sum(matches(node, target) for node in selected)) != want}
+                  duplicate = sorted(already_selected.intersection(selected))
+                  already_selected.update(selected)
+                  report.update(proof="incomplete_or_nonpassing", selected=len(selected), missing_selectors=missing,
+                                unexpected_nodes=unexpected, parameter_count_mismatches=param_gaps,
+                                duplicate_across_lanes=duplicate, nonpassing_reports=nonpassing)
+                  if (report["producer_exit"] == data["session_exit_code"] == 0 and custody_ok(report["safe_test"])
+                          and data["github"] == identity and data["format"] == 1
+                          and data["environment"]["platform"] == os.environ["RUNNER_OS"]
+                          and header == {"event": "session", "session": data["session"]} and journal.endswith(b"\n")
+                          and all(Counter(row["nodeid"] for row in events if row["event"] == edge) == Counter(selected)
+                                  for edge in ("start", "finish"))
+                          and phases(journal_reports) == phases(data["reports"])
+                          and not (data["collection_failures"] or data["collection_skips"] or missing or nonpassing
+                                   or duplicate or unexpected or param_gaps or set(selected).intersection(excluded))
+                          and len(selected) == len(set(selected)) == data["tests_collected"] > 0
+                          and actual == wanted and (count is None or len(selected) == count) and clean_product()):
+                      report["proof"] = "passed"
+              except (OSError, ValueError, KeyError, TypeError, IndexError) as err:
+                  report.update(proof="missing_or_unreadable_projection", error_type=type(err).__name__)
+              return write_status(lane, report)
+
+          def browser():
+              if os.environ["D13_BROWSERS"] != "success":
+                  return write_status("browser", {"proof": "browser_setup_not_successful"})
+              # Browser author owns assertions and file emission. A renamed/extra/missing case must be reconciled.
+              browser_nodes = [f"test_pending_restore_explains_real_server_restart[{width}-{case}]"
+                               for width in (1360, 390)
+                               for case in ("local-work", "blocked", "held-chromium", "held-webkit", "healthy-chromium",
+                                            "healthy-webkit", "git-unverified-chromium", "git-unverified-webkit")]
+              passed = run("browser", 420, ["-m", "ui_browser"],
+                           tests("update_recovery_browser", *browser_nodes), count=16)
+              exported = private / "exported"
+              try:
+                  code = subprocess.call([sys.executable, "-B", "-m", "ouroboros.test_evidence", "export-diagnostics",
+                                          str(private / "browser"), str(exported)], timeout=90)
+              except subprocess.TimeoutExpired:
+                  code = None  # Retain any already exported frames; this is not a passing export.
+              frames = evidence / "frames"
+              frames.mkdir()
+              checks, missing, identical = {}, [], []
+              for engine in ("chromium", "webkit"):
+                  for width in (1360, 390):
+                      states = ("held", "healthy", "git_unverified")
+                      if engine == "chromium":
+                          states += ("pending_boot_smoke", "gate_blocked")
+                      panel = []
+                      for state in states:
+                          name = f"update-recovery-{state}-{engine}-{width}.png"
+                          matches = list(exported.glob(f"run-*/update-recovery/*/{name}"))
+                          payload = matches[0].read_bytes() if len(matches) == 1 else b""
+                          if len(payload) < 33 or not payload.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"):
+                              missing.append(name)
+                              continue
+                          (frames / name).write_bytes(payload)
+                          checks[name] = sha256(payload).hexdigest()
+                          panel.append(checks[name])
+                      if len(set(panel)) != len(panel):
+                          identical.append(f"{engine}-{width}")
+              frames_ok = write_status("frames", {
+                  "proof": "passed" if code == 0 and len(checks) == 16 and not (missing or identical) and clean_product()
+                  else "incomplete_or_indistinct", "export_exit": code, "missing_or_bad_frames": missing,
+                  "identical_states_at": identical, "png_sha256": checks})
+              return passed and frames_ok
+
+          node_files = {
+              "dashboard_settings": ("the closed Dashboard Updates row drops an offer on a fresh checkout refusal",),
+              "settings_home": ("the Settings Updates row drops its previous offer when its own GET cannot verify the checkout",),
+              "update_description_continue": (
+                  "an unreadable letter on a status notice retains the text and task until a readable answer",
+                  "an unread status keeps what the last read showed, never a press under way; an admitted replacement stays hidden",
+                  "a Check that fetched nothing keeps the last observation: no hidden text returns and no action is granted",
+                  "HTTP 200 with unreadable Git status keeps only visible prose and the fresh local writer",
+                  "two whole status failures keep the description on its observed feed only",
+                  "a retried writer follows Pause settlement and release emitted under its original id",
+                  "ordinary two-client admission and terminal delivery uses passive reads only",
+                  *(f"a {outcome} successor is still observed when its terminal arrives before the admission status response"
+                    for outcome in ("cancelled", "completed")),
+                  "a failed queued progress read releases the loading or checking phase and restores the plain recovery check",
+                  "its own task_started reads the status once, waiting becoming writing without a press",
+                  "the writer's Pause, Resume and Stop frames read its status, a Pause before dispatch included",
+                  *(f"an explicit check's {failure} outcome outlives the status read queued behind it"
+                    for failure in ("thrown", "check_ok:false")),
+              ),
+              "update_evidence": (
+                  "the confirmation reads only prose saved for both exact preflight pins",
+                  "confirmation details name failed, absent and green evidence without converting declarations to proof",
+              ),
+              "update_flow": (
+                  "restart refresh waits for a real reconnect before honoring boot status",
+                  "a reconnect reads a deferred boot from status even when its cue was missed",
+                  "a post-reconnect restart read that proved nothing is read again, status only, with a growing pause",
+                  *(f"restart order: {title}" for title in (
+                      "a failed read is read again until status answers; an answered boot phase waits for the next cue",
+                      "a reread alone reads the deferred boot whose cue was missed",
+                      "a reread can instead settle a checkout refusal without a ready cue",
+                      "one socket keeps its ready for a later cue's read",
+                      "and for its reread",
+                      "a reopened socket does not inherit it; its own ready counts",
+                      "nor does a read made while no socket is open",
+                      "nor a read queued behind an earlier one across the reopen",
+                      "an earlier read's late answer does not settle past the reopened socket's own read",
+                      "its ready proves nothing once it closed, though the status answers before the next open; a new one's ready does",
+                      "nor for an answer already on its way when it closed",
+                      "nor after the earlier read answered",
+                      "nor for the reread on its way",
+                      "closed, a failed read and a status error are still read again, and the deferred boot needs no ready",
+                      "the next open reads the boot that ended unseen",
+                      "an open socket's ready settles the read queued behind a failed one",
+                      "and the one queued behind an answer from before it",
+                      "an older socket's late close takes nothing from the open one",
+                  )),
+                  "restart reconciliation waits only for boot-owned transaction phases",
+                  "a verified Git hold replaces Restarting without claiming a new checkout or recovery action",
+              ),
+              "update_progress": ("a Git checkout refusal withdraws the sidebar offer and is shared from both GET and Check",
+                                  "progress invalidation refreshes an apply but cannot certify boot completion"),
+              "update_read_order": ("a checkout refusal withdraws the open page and nearby offer until a newer reading, not a late GET",
+                                    "an older Check refusal cannot hide a newer status delivered while the panel was checking",
+                                    "restart checkout refusal (sidebar answers first) settles the wait and Check again restores the offer",
+                                    "restart checkout refusal (panel answers first) settles the wait and Check again restores the offer",
+                                    "a post-reconnect offer settles Restart and an earlier checkout refusal cannot withdraw it",
+                                    "a restart's own read of the new HEAD read up to date (applied), then the version row's read fails "
+                                    "and the page's next read fails: the capsule and the page say that reading's revision only",
+                                    *(f"Restart ignores a checkout refusal requested before reconnect ({reader})"
+                                      for reader in ("ordinary panel", "sidebar")),
+                                    "Restart ignores a shared checkout refusal issued before a newer boot cue",
+                                    *(f"Restart accepts a post-reconnect checkout refusal after socket close ({reader})"
+                                      for reader in ("dedicated panel", "ordinary panel", "sidebar")),
+                                    "a newer sidebar read replaces a post-reconnect checkout refusal with the durable Restart action",
+                                    *(f"Restart can settle after an ordinary panel read returns {kind}"
+                                      for kind in ("unread status", "HTTP failure")),
+                                    "Restart uses the same socket boot cue when the newer sidebar read wins",
+                                    "Restart does not use a previous socket boot cue when the newer sidebar read wins"),
           }
-          foreach ($name in @('logs-entry.png', 'logs-entry-answered.png', 'a-compared.png', 'b-after-switch.png')) {
-            if (-not (Test-Path -LiteralPath (Join-Path $evidence $name) -PathType Leaf)) {
-              Write-Host "::error::missing native screenshot: $name"
-              exit 1
-            }
+
+          def node_checks():
+              node = Path.cwd() / "node-standalone/bin/node"
+              if not node.is_file() or not clean_product():
+                  return write_status("node", {"proof": "pinned_node_unavailable_or_checkout_not_clean"})
+              checked = {}
+              for name, expected in node_files.items():
+                  path = f"web/tests/{name}.test.js"
+                  lane = f"node-{name}"
+                  # TAP stays on this runner. Export only known titles, aggregate counts and proof.
+                  call = subprocess.run([sys.executable, "-I", "-S", "scripts/safe_test.py", "--timeout", "90",
+                                         "--evidence-dir", str(private / lane), "--", str(node), "--test", "--test-concurrency=1",
+                                         "--test-reporter=tap", path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                  lines = call.stdout.decode("utf-8", errors="replace").splitlines()
+                  totals = {}
+                  for label in ("tests", "pass", "fail", "cancelled", "skipped", "todo"):
+                      hits = [int(m[1]) for line in lines if (m := re.fullmatch(rf"# {label} (\d+)", line))]
+                      totals[label] = hits[0] if len(hits) == 1 else None
+                  passed = Counter(m[1] for line in lines if (m := re.fullmatch(r"ok \d+ - (.*)", line)))
+                  missing = [title for title in expected if passed[title] != 1]
+                  # All titles in this one file are pinned; the other files retain their full-file runs and selected title checks.
+                  exact_count = len(expected) if name == "update_description_continue" else None
+                  facts = custody(lane)
+                  green = (call.returncode == 0 and custody_ok(facts) and not missing and clean_product()
+                           and totals["tests"] is not None and totals["tests"] >= len(expected)
+                           and (exact_count is None or totals["tests"] == exact_count)
+                           and totals["tests"] == totals["pass"] and all(totals[key] == 0 for key in ("fail", "cancelled", "skipped", "todo")))
+                  checked[path] = {"passed": green, "producer_exit": call.returncode, "totals": totals, "safe_test": facts,
+                                   "required_titles": list(expected), "expected_total": exact_count,
+                                   "missing_or_repeated_titles": missing}
+                  if not clean_product():
+                      break
+              return write_status("node", {"proof": "passed" if len(checked) == len(node_files)
+                                            and all(row["passed"] for row in checked.values()) else "incomplete_or_nonpassing",
+                                            "files": checked})
+
+          excluded = {
+              "Linux" if linux else "Windows": {
+                  "deselected": {node: ("Windows-only ABI" if linux else
+                                 "native Git for Windows cannot name a path with LF" if "linked-newline" in node else
+                                 "fixture requires a real POSIX hook" if "archive-hook" in node else
+                                 "POSIX FIFO" if "backlink-fifo" in node else "runner-independent symlink privileges not assumed")
+                                 for node in boot_excluded + source_excluded},
+                  "outside_platform_plan": {} if linux else {
+                      **dict.fromkeys(colab_posix, "fixture requires POSIX flock (explicit skip on Windows)"),
+                      **dict.fromkeys(view_job_controls, "unchanged view-job control cases run once on Linux; Windows still runs the changed import-order cases"),
+                      **dict.fromkeys(tests("bootstrap_mounts", "test_existing_checkout_on_mount_is_kept"), "Linux mount-table fixture"),
+                      **dict.fromkeys(tests("update_tx_corrupt_quarantine", "test_unreadable_marker_is_left_in_place_fail_closed"),
+                                      "POSIX mode-000 marker; Windows does not provide this refusal"),
+                      **dict.fromkeys(tests("update_stash_recovery", "test_crash_between_apply_and_marker_uses_old_reader_refusal_then_new_reader_handoff",
+                                            "test_boot_rollback_restored_work_survives_its_required_restart")
+                                      + tests("store_switch", "test_a_target_with_the_store_switches_without_an_export"),
+                                      "full process/restart neighbors qualified once on Linux; Windows runs the focused transaction cases"),
+                      "tests/test_update_recovery_browser.py": "Chromium, WebKit and screenshot proof are bound to the Linux runner",
+                      "changed Node files; structure, size and Ruff lanes": "portable checks run once on the Linux leg",
+                  },
+                  "not_claimed": ["native desktop/AppImage/WebView2 launch, live Colab/Drive or provider accounts",
+                                  "full #5405 or #5408 suite; only shared seams and handoff fixtures",
+                                  "full managed-update mechanism replacement or cold-start mixed-tree prevention"],
+              },
           }
-          "### Beautiful Context on Windows WebView2`n`n``````json`n$($measured.value)`n``````" >> $env:GITHUB_STEP_SUMMARY
-      - name: Keep native screenshots and JUnit
-        if: ${{ !cancelled() }}
+          write_status("scope", {"proof": "selection_record", "exclusions": excluded})
+          if not write_status("plan", plan_identity()):
+              raise SystemExit(1)
+
+          def cardinalities(file, **values):
+              return {tests(file, name)[0]: total for name, total in values.items()}
+
+          results = [
+              run("boot", 300, ordinary, boot, boot_excluded, counts={
+                  **cardinalities("bootstrap_launcher_authority", test_supervisor_boot_cannot_write_to_the_enclosing_repository=19 if linux else 17),
+                  **cardinalities("git_selection", test_boot_checkout_requires_a_complete_local_admin_binding=4 if linux else 3,
+                                 test_checkout_head_observation_is_not_an_implicit_success=3),
+                  **cardinalities("launcher_sync", test_managed_boot_leaves_an_unverified_checkout_and_its_enclosing_repo_alone=2),
+                  **cardinalities("launcher_windows_identity", test_packaged_source_webview2_selects_only_the_verified_managed_pair=21),
+              }),
+              run("source-git", 240, ordinary, source_git, source_excluded, counts=cardinalities("skill_source_git",
+                  test_stale_skill_cache_does_not_fetch_into_its_enclosing_repository=3 if linux else 2,
+                  test_fetch_credentials_are_scoped_to_github_https=24,
+                  test_only_authentication_refusals_retry_once_with_a_configured_token=14)),
+              run("commands", 270, ordinary, commands, counts={
+                  **cardinalities("deployment_policy_body", test_a_pending_authority_switch_waits_untouched=2,
+                                 test_a_recorded_update_is_neither_finalized_nor_rolled_back_at_boot=2,
+                                 test_an_update_left_mid_merge_defers_a_restart_and_says_who_resolves_it=2,
+                                 test_saving_a_recovery_point_refuses_on_both_doors=2),
+                  **cardinalities("git_ops_default_roots", test_checkout_bookkeeping_follows_one_decision_on_the_operation_pair=3),
+                  **cardinalities("update_preconditions", test_restore_refuses_to_use_an_enclosing_checkout=2),
+              }),
+              run("recovery", 480, ordinary, recovery, counts=cardinalities("update_merge_assisted",
+                  test_materialize_projects_version_to_target_and_pins_m0=4,
+                  test_boot_does_not_spend_or_discard_an_assisted_resolution_on_unknown_git=6,
+                  test_unproved_boot_never_dispatches_a_saved_resolver=3, test_unverified_assisted_checkout_cannot_be_rolled_back=3,
+                  test_boot_rematerialize_uses_actual_conflicts_after_projection=2)),
+              run("review-seam", 270, ordinary, review, counts={
+                  **cardinalities("commit_index", test_the_managed_repair_after_the_shared_unstage_keeps_its_target=2),
+                  **cardinalities("review_explicit_continuation", test_plain_collection_of_entered_continuation_yields_to_two_messages=6,
+                                 test_mail_returns_the_author_from_a_mixed_wave_whose_owed_replay_has_no_operation_of_its_own=3),
+              }),
+              run("imports", 330, ordinary, imports + (view_job_controls if linux else [])),
+          ]
+          if linux:
+              results.extend([browser(), node_checks()])
+              structure = (tests("module_handle_extraction")
+                           + [path for name in ("docs_sync", "architecture_facts", "domain_manifest", "domain_report",
+                                                "generated_inventories") for path in tests(name)])
+              results.append(run("structure", 240, ordinary, structure))
+              size = [path for name in ("reference_book_budgets", "repo_health_smoke", "smoke") for path in tests(name)]
+              results.append(run("size", 620, ["-m", "size_ratchet"], size, count=11))
+              changed = [os.fsdecode(path) for path in git("diff", "--no-renames", "--diff-filter=AM", "--name-only", "-z", base, product).split(b"\0")
+                         if path.endswith(b".py")]
+              try:
+                  lint = subprocess.call([sys.executable, "-B", "-m", "ruff", "check", "--select", "F", "--", *changed],
+                                         timeout=75) if changed else None
+              except subprocess.TimeoutExpired:
+                  lint = None
+              results.append(write_status("lint", {"producer_exit": lint, "paths": changed,
+                                                     "proof": "passed" if lint == 0 and clean_product() else "nonpassing"}))
+          raise SystemExit(0 if all(results) else 1)
+          PY
+      - name: Retain safe projections and the allowlisted synthetic frames
+        if: ${{ !cancelled() && steps.bind.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: native-context-report-windows
-          path: ${{ runner.temp }}/native-context-report/
+          name: d13-joint-r5-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/d13-evidence/identity.md
+            ${{ runner.temp }}/d13-evidence/*-status.json
+            ${{ runner.temp }}/d13-evidence/*/results.json
+            ${{ runner.temp }}/d13-evidence/*/events.jsonl
+            ${{ runner.temp }}/d13-evidence/frames/update-recovery-pending_boot_smoke-chromium-1360.png
+            ${{ runner.temp }}/d13-evidence/frames/update-recovery-pending_boot_smoke-chromium-390.png
+            ${{ runner.temp }}/d13-evidence/frames/update-recovery-gate_blocked-chromium-1360.png
+            ${{ runner.temp }}/d13-evidence/frames/update-recovery-gate_blocked-chromium-390.png
+            ${{ runner.temp }}/d13-evidence/frames/update-recovery-held-chromium-1360.png
+            ${{ runner.temp }}/d13-evidence/frames/update-recovery-held-chromium-390.png
+            ${{ runner.temp }}/d13-evidence/frames/update-recovery-held-webkit-1360.png
+            ${{ runner.temp }}/d13-evidence/frames/update-recovery-held-webkit-390.png
+            ${{ runner.temp }}/d13-evidence/frames/update-recovery-healthy-chromium-1360.png
+            ${{ runner.temp }}/d13-evidence/frames/update-recovery-healthy-chromium-390.png
+            ${{ runner.temp }}/d13-evidence/frames/update-recovery-healthy-webkit-1360.png
+            ${{ runner.temp }}/d13-evidence/frames/update-recovery-healthy-webkit-390.png
+            ${{ runner.temp }}/d13-evidence/frames/update-recovery-git_unverified-chromium-1360.png
+            ${{ runner.temp }}/d13-evidence/frames/update-recovery-git_unverified-chromium-390.png
+            ${{ runner.temp }}/d13-evidence/frames/update-recovery-git_unverified-webkit-1360.png
+            ${{ runner.temp }}/d13-evidence/frames/update-recovery-git_unverified-webkit-390.png
           if-no-files-found: error
+          retention-days: 7
