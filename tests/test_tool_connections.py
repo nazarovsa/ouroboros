@@ -766,16 +766,17 @@ def test_the_schema_weight_shown_is_the_weight_loaded(registry):
 # For #5068, only the cold delegate_start description changes in Main's three Low/Max maps.
 # #5098 changes only the vcs_restore line in Main's three Low/Max maps.
 # #5494 changes only delegate_start in Main's three Low/Max maps: folder scope and integration.
+# Persistent changes that same line: replacing it with 1fa55074's entry restores all twelve previous hashes.
 BASE_MAPS = {
-    "main": ("1693d582005fd99dda2531d941009d77d04d88d4a07134cd107796c78024ef8b",
+    "main": ("59028ca6910a201ef7e489433022f8f2e1b0c89549158cce193fd41d3669f730",
              "2a3e44b492401a59a9c0c3ccfb73e2c1bcdbe1fab989ddd0cd52aea0fbe03948"),
     "helper": ("e3cbadb5a720b33688fa1ad1c01f6e73bd382b04170a99545dd34a1053b3438e",
                "2a3e44b492401a59a9c0c3ccfb73e2c1bcdbe1fab989ddd0cd52aea0fbe03948"),
-    "main without list_available_tools": ("360ad311977eaf48906c3a52b3f20ad0cee2aa96698e9260a6fe7bbc5bd9eaf1",
+    "main without list_available_tools": ("8f0b53519918c70921c4c90d858949f7b23630acdf0dc0215b4b3068732575dc",
                                           "c2cc58bc653dc07cfe58a0821bd318fab6d4237cd64e3a78283a2a3e4891013c"),
     "helper without list_available_tools": ("8c376527c3882d423039008a7fe71da3e4253c9b35b90faedb10cce16f9e924c",
                                             "c2cc58bc653dc07cfe58a0821bd318fab6d4237cd64e3a78283a2a3e4891013c"),
-    "main without enable_tools": ("38cd9ce88ee75e7cc7de47c340c6efb2e1f0bcc69e733330975b1f4b65bfbe3f",
+    "main without enable_tools": ("f29572ae6ba1c84a796ce8ffce91adeb50b5516e716591ff549fe68204463982",
                                   "fa5fc71fd25246168988febea60e11ee05c3c3aa0f190c89a424dff0b6baa27b"),
     "helper without enable_tools": ("e0c723e7ab8283216ee120f77a6d69f17096f569c5f75747e1bd89b905faed7a",
                                     "fa5fc71fd25246168988febea60e11ee05c3c3aa0f190c89a424dff0b6baa27b"),
