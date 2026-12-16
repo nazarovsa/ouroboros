@@ -1,0 +1,116 @@
+# Temporary QA branch only; keep both QA files out of the product commit and PR.
+name: A2 · exact pre-merge Linux QA
+'on':
+  push:
+    branches: ['qa/work-card-a2-ae14326a-6a599c7a']
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 265
+    defaults:
+      run:
+        shell: bash
+    env:
+      OUROBOROS_RUN_UI_SMOKE: '1'
+      OUROBOROS_EXPECT_BROWSER_ENGINES: chromium,webkit
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the QA commit and detach to its exact product parent
+        env:
+          QA_BASE: '6a599c7ac2fce5e041561c6f79262c3bc5b1f25c'
+          QA_PRODUCT: '812167c733df9674c51f2e3e1b64a2cdd6f96e20'
+          QA_TREE: '8c64e27cbe1c3f1f6835d3b8473fea32d2acbe74'
+        run: |
+          set -euo pipefail
+          for sha in "$QA_BASE" "$QA_PRODUCT" "$QA_TREE"; do
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          done
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-list --parents -n1 HEAD)" = "$GITHUB_SHA $QA_PRODUCT"
+          test "$(git rev-parse "${QA_BASE}^{commit}")" = "$QA_BASE"
+          test "$QA_BASE" != "$QA_PRODUCT"
+          git merge-base --is-ancestor "$QA_BASE" "$QA_PRODUCT"
+          test "$(git rev-parse "${QA_PRODUCT}^{tree}")" = "$QA_TREE"
+          test "$(git diff-tree --no-commit-id -r --no-renames --name-status "$QA_PRODUCT" HEAD)" = \
+            "$(printf 'A\t.github/workflows/qa-a2-premerge.yml\nA\t.qa-a2/qa_a2.py')"
+          mkdir "$RUNNER_TEMP/a2-plan" "$RUNNER_TEMP/a2-safe"
+          for file in .github/workflows/qa-a2-premerge.yml .qa-a2/qa_a2.py; do
+            entry=$(git ls-tree "$GITHUB_SHA" -- "$file")
+            [[ "$entry" == '100644 blob '* ]]
+            git show "$GITHUB_SHA:$file" > "$RUNNER_TEMP/a2-plan/${file##*/}"
+          done
+          git -c advice.detachedHead=false checkout --detach --quiet "$QA_PRODUCT"
+          test "$(git rev-parse HEAD)" = "$QA_PRODUCT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$QA_TREE"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          printf 'QA_BASE=%s\nQA_PRODUCT=%s\nQA_TREE=%s\nPLAYWRIGHT_BROWSERS_PATH=%s/a2-browsers\n' \
+            "$QA_BASE" "$QA_PRODUCT" "$QA_TREE" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup-python-env
+        timeout-minutes: 15
+        with:
+          interpreter: shipped
+          install-project: 'false'
+      - name: Freeze and verify exact case IDs on Ubuntu before installing browsers
+        id: collect
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          tool="$RUNNER_TEMP/a2-plan/qa_a2.py"
+          cases="$RUNNER_TEMP/a2-safe/cases.json"
+          python -I -S "$tool" freeze "$cases" --base "$QA_BASE" --product "$QA_PRODUCT" --tree "$QA_TREE" --scratch "$RUNNER_TEMP"
+          python -I -S "$tool" verify "$cases"
+      - name: Check generated inventories
+        timeout-minutes: 8
+        run: python -I -S "$RUNNER_TEMP/a2-plan/qa_a2.py" run "$RUNNER_TEMP/a2-safe/cases.json" inventories
+      - name: Check size and reference books against the actual PR base
+        timeout-minutes: 20
+        if: ${{ !cancelled() && steps.collect.outcome == 'success' }}
+        run: python -I -S "$RUNNER_TEMP/a2-plan/qa_a2.py" run "$RUNNER_TEMP/a2-safe/cases.json" size
+      - name: Check addressed static readers
+        timeout-minutes: 12
+        if: ${{ !cancelled() && steps.collect.outcome == 'success' }}
+        run: python -I -S "$RUNNER_TEMP/a2-plan/qa_a2.py" run "$RUNNER_TEMP/a2-safe/cases.json" static
+      - name: Install pinned Node and Chromium plus Playwright Chromium and WebKit
+        id: browsers
+        if: ${{ !cancelled() && steps.collect.outcome == 'success' }}
+        timeout-minutes: 35
+        run: python -I -S scripts/ci_browser_install.py --attempt-seconds 180 --pinned-node --pinned-chromium chromium webkit
+      - name: Check map layout in the pinned Node runtime
+        if: ${{ !cancelled() && steps.browsers.outcome == 'success' }}
+        timeout-minutes: 8
+        run: python -I -S "$RUNNER_TEMP/a2-plan/qa_a2.py" run "$RUNNER_TEMP/a2-safe/cases.json" layout
+      - name: Check web unit and Node static contracts
+        if: ${{ !cancelled() && steps.browsers.outcome == 'success' }}
+        timeout-minutes: 12
+        run: python -I -S "$RUNNER_TEMP/a2-plan/qa_a2.py" run "$RUNNER_TEMP/a2-safe/cases.json" node
+      - name: Exercise the A2 and adjoining chat journeys on both engines
+        id: browser
+        if: ${{ !cancelled() && steps.browsers.outcome == 'success' }}
+        timeout-minutes: 125
+        run: python -I -S "$RUNNER_TEMP/a2-plan/qa_a2.py" run "$RUNNER_TEMP/a2-safe/cases.json" browser
+      - name: Select named synthetic frames from browser evidence
+        id: frames
+        if: ${{ !cancelled() && (steps.browser.outcome == 'success' || steps.browser.outcome == 'failure') }}
+        timeout-minutes: 2
+        run: python -I -S "$RUNNER_TEMP/a2-plan/qa_a2.py" frames "$RUNNER_TEMP/a2-safe/cases.json"
+      - name: Upload only the compact result projections
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: a2-linux-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/a2-safe/*.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload only staged synthetic PNGs
+        if: ${{ !cancelled() && (steps.frames.outcome == 'success' || steps.frames.outcome == 'failure') }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: a2-linux-frames-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/a2-frames/
+          if-no-files-found: warn
+          retention-days: 7
