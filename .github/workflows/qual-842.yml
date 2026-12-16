@@ -1,0 +1,609 @@
+name: Qualify Ouroboros credit client (targeted, synthetic only)
+'on':
+  push:
+    branches: ['qual/842-credit-client']
+
+permissions:
+  contents: read
+
+env:
+  # Replace all three pins after composing the final contribution against its actual base.
+  CANDIDATE_COMMIT: 'aeb903d20d84fe55fae530cf18882ee32eae21f8'
+  CANDIDATE_TREE: '6d2b9f4db6a067503fb0982f1b59bc3edaeadba8'
+  CONTRIBUTION_BASE: '4049ff9e4fa72cda52a88edb99f912f3d7ecf5a5'
+  # ONE list for checking and uploading: "<relative frame path> <width in px>" per line.
+  # "@engine" names both browser engines. Width "any" means only PNG identity is checked.
+  # An expected frame that is missing, a frame that is not in this list, a width that
+  # differs, or any non-PNG file fails the lane before upload.
+  FRAMES: |
+    @engine/account-credits-agents-1440-light.png 1440
+    @engine/account-credits-agents-390-dark.png 390
+    @engine/account-credits-1440-light-wait.png 1440
+    @engine/account-credits-1440-light-off.png 1440
+    @engine/account-credits-1440-light-confirm.png 1440
+    @engine/account-credits-1440-light-on.png 1440
+    @engine/account-credits-1440-light-previous-payer.png 1440
+    @engine/account-credits-390-dark-wait.png 390
+    @engine/account-credits-390-dark-off.png 390
+    @engine/account-credits-390-dark-confirm.png 390
+    @engine/account-credits-390-dark-on.png 390
+    @engine/account-credits-390-dark-previous-payer.png 390
+    @engine/account-credits-included-0.9-costs.png 390
+    @engine/account-credits-included-0.9-settings.png 390
+    @engine/account-credits-included-1-costs.png 390
+    @engine/account-credits-included-1-settings.png 390
+    @engine/account-credits-passive-depletion.png 390
+    @engine/account-credits-passive-clear-previous-payer.png 390
+    @engine/account-credits-passive-clear-revoke-refused-section.png 390
+    @engine/account-credits-passive-clear-revoke-refused.png 390
+    @engine/account-credits-restart-depletion.png 1440
+    @engine/account-credits-restart-with-same-balance-previous-payer.png 1440
+    @engine/account-credits-restart-with-same-balance-revoke-refused-section.png 1440
+    @engine/account-credits-restart-with-same-balance-revoke-refused.png 1440
+    @engine/account-credits-390-dark-return-before-change.png 390
+    @engine/account-credits-390-dark-return-checking-before-answer.png 390
+    @engine/account-credits-390-dark-return-included-remaining.png 390
+    @engine/account-credits-390-dark-focus-turned-on-before.png 390
+    @engine/account-credits-390-dark-focus-turned-on-checking.png 390
+    @engine/account-credits-390-dark-focus-turned-on-after.png 390
+    @engine/account-credits-390-dark-focus-turned-off-before.png 390
+    @engine/account-credits-390-dark-focus-turned-off-checking.png 390
+    @engine/account-credits-390-dark-focus-turned-off-after.png 390
+    @engine/account-credits-390-dark-two-windows-confirmed-before.png 390
+    @engine/account-credits-390-dark-two-windows-confirmed-after.png 390
+    @engine/account-credits-390-dark-two-windows-confirmed-revoked.png 390
+    @engine/account-credits-390-dark-two-windows-confirmed-revoked-other-window.png 390
+    @engine/account-credits-390-dark-two-windows-lost-before.png 390
+    @engine/account-credits-390-dark-two-windows-lost-unconfirmed.png 390
+    @engine/account-credits-390-dark-two-windows-lost-after.png 390
+    @engine/account-credits-390-dark-two-windows-lost-revoked.png 390
+    @engine/account-credits-390-dark-two-windows-lost-revoked-other-window.png 390
+    @engine/account-credits-390-dark-page-left-lost-before.png 390
+    @engine/account-credits-390-dark-page-left-lost-after.png 390
+    @engine/account-credits-390-dark-page-left-lost-revoked.png 390
+    @engine/account-credits-390-dark-page-left-unread-before.png 390
+    @engine/account-credits-390-dark-page-left-unread-after.png 390
+    @engine/account-credits-390-dark-page-left-unread-revoked.png 390
+    @engine/account-credits-390-dark-page-left-refused-before.png 390
+    @engine/account-credits-claude-501.png 1440
+    @engine/unfinished-fallback-kept-under-subscription-main.png 1360
+    @engine/unfinished-fallback-budget.png 1360
+    @engine/unfinished-fallback-summary.png 1360
+    @engine/review-wave-partial-phone-dark-390.png 390
+    @engine/review-wave-partial-desktop-light-1280.png 1280
+    @engine/review-codex-mixed-@engine-phone-dark-390-total.png 390
+    @engine/review-codex-mixed-@engine-phone-dark-390-seats.png 390
+    @engine/review-codex-mixed-@engine-desktop-light-1280-total.png 1280
+    @engine/review-codex-mixed-@engine-desktop-light-1280-seats.png 1280
+    costs/credits-costs-390-@engine-light.png 390
+    costs/credits-costs-390-@engine-dark.png 390
+    costs/credits-costs-1200-@engine-light.png 1200
+    costs/credits-costs-1200-@engine-dark.png 1200
+    costs/costs-390-light-@engine.png 390
+    costs/costs-1100-dark-@engine.png 1100
+    costs/costs-390-dark-@engine.png 390
+    costs/costs-unpriced-390-dark-@engine.png 390
+    costs/costs-unpriced-1100-light-@engine.png 1100
+    costs/costs-unpriced-details-390-dark-@engine.png 390
+    costs/costs-unpriced-details-1100-light-@engine.png 1100
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  credit-client:
+    name: ${{ matrix.label }}
+    if: github.repository == 'razzant/ouroboros' && github.ref == 'refs/heads/qual/842-credit-client'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, lane: core, label: Linux focused tests}
+          - {os: windows-latest, lane: core, label: Windows focused tests}
+          - {os: ubuntu-latest, lane: browser, label: Ubuntu Chromium and WebKit focused UI}
+    timeout-minutes: ${{ matrix.lane == 'browser' && 120 || 60 }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Bind tested bytes to the reviewed parent and base
+        run: |
+          for pin in "$CANDIDATE_COMMIT" "$CANDIDATE_TREE" "$CONTRIBUTION_BASE"; do
+            if [[ ! "$pin" =~ ^[0-9a-f]{40}$ || "$pin" == 0000000000000000000000000000000000000000 ]]; then
+              echo 'Supply all three exact Git pins before starting this workflow.' >&2
+              exit 1
+            fi
+          done
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$CANDIDATE_COMMIT"
+          test "$(git diff --name-status "$CANDIDATE_COMMIT" HEAD)" = $'A\t.github/workflows/qual-842.yml'
+          test "$(git rev-parse "$CANDIDATE_COMMIT^{tree}")" = "$CANDIDATE_TREE"
+          test "$(git rev-parse --verify "$CONTRIBUTION_BASE^{commit}")" = "$CONTRIBUTION_BASE"
+          test "$CONTRIBUTION_BASE" != "$CANDIDATE_COMMIT"
+          git merge-base --is-ancestor "$CONTRIBUTION_BASE" "$CANDIDATE_COMMIT"
+          git checkout --detach "$CANDIDATE_COMMIT"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_COMMIT"
+          status=$(git status --porcelain)
+          test -z "$status"
+          git diff --check "$CONTRIBUTION_BASE" HEAD
+          printf 'workflow_event=%s candidate_commit=%s candidate_tree=%s base=%s\n' \
+            "$GITHUB_SHA" "$CANDIDATE_COMMIT" "$CANDIDATE_TREE" "$CONTRIBUTION_BASE" | tee -a "$GITHUB_STEP_SUMMARY"
+      # Before any Python case: a case that needs Node on PATH then runs on the reviewed
+      # version instead of being skipped for want of a runnable Node.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: matrix.lane == 'core'
+        with:
+          node-version: '22'
+      - uses: ./.github/actions/setup-python-env
+        with:
+          profile: test
+          install-project: 'false'
+          # Linux test jobs run the shipped interpreter (SQLite and WAL journal of fresh installs);
+          # Windows keeps setup-python 3.10, the interpreter and PERSIST journal of an older app
+          # updated in place. One setup-python use per job, as the ordinary post-merge lane.
+          interpreter: ${{ runner.os == 'Linux' && 'shipped' || 'setup-python' }}
+      - name: Verify the candidate's store journal on the core interpreter
+        if: matrix.lane == 'core'
+        env:
+          EXPECTED_JOURNAL: ${{ runner.os == 'Linux' && 'WAL' || 'PERSIST' }}
+        run: |
+          python - "$EXPECTED_JOURNAL" <<'PY'
+          import sys
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+
+          from ouroboros import store
+
+          with TemporaryDirectory() as directory:
+              probe = Path(directory) / 'probe.sqlite'
+              probe.touch()
+              mode = store._journal_mode(probe, store.TIER_ENFORCED)
+          print(f'Candidate store journal: {mode}; expected: {sys.argv[1]}')
+          if mode != sys.argv[1]:
+              raise SystemExit('Core journal mode does not match the qualification lane')
+          PY
+      - name: Credit routes, approval, waits, spending and attach-only recovery
+        if: matrix.lane == 'core'
+        run: |
+          py="$(python -c 'import pathlib, sys; print(pathlib.Path(sys.executable).as_posix(), end="")')"
+          "$py" -I -S scripts/safe_test.py --timeout 660 -- "$py" -m pytest -n 0 -p no:cacheprovider -o xfail_strict=true -ra --timeout=90 \
+            --junitxml="$RUNNER_TEMP/qual-842-routing.xml" \
+            tests/test_claudexor_credits.py tests/test_claudexor_credit_dispatch.py \
+            tests/test_credit_admission_evidence.py tests/test_credit_model_recovery.py \
+            tests/test_credit_pool_preflight.py tests/test_credit_route_flow.py \
+            tests/test_credit_session_flow.py tests/test_review_credit_collection.py \
+            tests/test_budget_limits.py::TestWakeRootCeiling::test_an_explicit_profile_keeps_its_margin_under_a_producer \
+            tests/test_budget_pause_exact_resume.py::test_graceful_rail_refreshes_planning_threshold_within_authorized_money \
+            tests/test_budget_pause_exact_resume.py::test_resume_refresh_follows_a_mid_run_cap_raise_on_a_disabled_ceiling \
+            tests/test_presence_moved_allowance.py::test_a_lifted_turns_cost_stop_reads_no_producer_ceiling_in_its_live_stack_or_its_restore \
+            tests/test_presence_moved_allowance.py::test_a_minds_or_an_automatic_warm_resume_keeps_the_allowance_and_the_next_check_pauses_on_it \
+            tests/test_commit_late_invocation_checkpoint.py \
+            tests/test_delegated_start_admission.py tests/test_original_tree_cost_ceiling.py \
+            tests/test_plan_panel_health.py tests/test_plan_session_input_limits.py \
+            tests/test_delegate_accepted_lookup.py::test_credit_start_lookup_miss_cannot_create_again \
+            tests/test_budget_pause_exact_resume.py::test_global_checkpoint_requires_tree_budget_before_accepting_a_lost_start \
+            tests/test_budget_pause_exact_resume.py::test_owner_resume_renews_only_the_same_wake_and_consumption_keeps_its_new_ceiling
+      - name: Changed neighboring readers and custody paths (only touched cases)
+        if: matrix.lane == 'core'
+        run: |
+          py="$(python -c 'import pathlib, sys; print(pathlib.Path(sys.executable).as_posix(), end="")')"
+          "$py" -I -S scripts/safe_test.py --timeout 480 -- "$py" -m pytest -n 0 -p no:cacheprovider -o xfail_strict=true -ra --timeout=90 \
+            --junitxml="$RUNNER_TEMP/qual-842-interfaces.xml" \
+            tests/test_plan_explicit_continuation.py::test_a_first_interrupted_ask_continues_as_a_new_turn_of_its_own_thread_in_the_same_ask \
+            tests/test_claudexor_context_evidence.py::test_auto_uses_largest_advertised_capacity_and_retains_provenance \
+            tests/test_claudexor_context_evidence.py::test_a_resumed_turn_reads_the_conversations_fresh_record_and_asks_only_its_own_question \
+            tests/test_claudexor_context_evidence.py::test_a_receipt_rebind_reads_the_account_that_served_and_settles_on_it \
+            tests/test_claudexor_context_evidence.py::test_light_uses_the_latest_observed_account_not_the_latest_window_after_catalog_failure \
+            tests/test_claudexor_context_evidence.py::test_overlapping_catalog_replies_keep_three_independent_dates \
+            tests/test_claudexor_context_evidence.py::test_a_failed_read_of_the_served_account_keeps_the_receipt_rebinding \
+            tests/test_consolidator_route_repairs.py::test_auto_and_pin_recover_fresh_exact_account_capacity \
+            tests/test_consolidator_route_repairs.py::test_quota_wait_reprepares_auto_with_the_new_accounts_capacity \
+            tests/test_delegate_plan_edges.py::test_missing_plan_artifact_never_implements_a_bare_prompt \
+            tests/test_delegate_plan_edges.py::test_terminal_plan_note_keeps_addressed_answers_and_explicit_implementation \
+            tests/test_delegate_plan_edges.py::test_readiness_comes_from_server_projection_not_question_count \
+            tests/test_effort_resolution_evidence.py::test_late_model_result_keeps_only_exact_attempt_effort_evidence \
+            tests/test_maintenance_rest_and_arrivals.py \
+            tests/test_review_agent_session_route.py::test_pre_dispatch_admission_preserves_the_pool_code \
+            tests/test_delegated_reconciliation.py::test_only_a_claimed_cancellation_speaks_for_a_review_panels_run \
+            tests/test_subscription_census.py::test_a_typed_location_refusal_is_counted_by_its_failed_verification_never_with_room \
+            tests/test_subscription_census.py::test_a_sign_in_seen_settled_crossing_a_census_read_discards_it_and_asks_for_no_pass \
+            tests/test_claudexor_quota_passive.py::test_the_passive_roster_asks_for_profile_reasons_and_keeps_a_typed_refusal_unchanged \
+            tests/test_claudexor_quota_passive.py::test_a_sign_in_seen_settled_fences_a_passive_read_begun_before_it \
+            tests/test_subscription_census.py::test_codex_roster_keeps_conflicting_undated_counters_separate_from_room_and_resets \
+            tests/test_successor_start_choice.py::test_the_successor_names_the_proven_read_only_start_once_and_carries_it \
+            tests/test_successor_start_choice.py::test_without_positive_no_write_proof_the_predecessor_refusal_stays \
+            tests/test_terminal_duty_open_sets.py::test_ended_custody_adds_no_decode_or_payload_read \
+            tests/test_terminal_duty_open_sets.py::test_ended_custody_selection_is_recomputed_from_rows_after_a_restart \
+            tests/test_terminal_duty_open_sets.py::test_ownership_taken_during_a_blocked_probe_refuses_the_settlement \
+            tests/test_terminal_duty_open_sets.py::test_retry_after_is_a_provider_fact_and_unresolved_without_it_is_retried \
+            tests/test_usage_abandoned_reconciliation.py::test_late_remote_receipt_after_ended_custody_is_not_searched_but_settles_once \
+            tests/test_usage_abandoned_reconciliation.py::test_daemon_failure_stops_remote_reads_for_one_pass_but_native_work_continues \
+            tests/test_usage_abandoned_reconciliation.py::test_reserved_and_remote_never_started_release_while_unknown_price_stays_unknown
+      - name: "Remote engine recovery over the POSIX stand-in OpenSSH (Linux only: not runnable on Windows)"
+        if: matrix.lane == 'core' && runner.os == 'Linux'
+        run: |
+          py="$(python -c 'import pathlib, sys; print(pathlib.Path(sys.executable).as_posix(), end="")')"
+          "$py" -I -S scripts/safe_test.py --timeout 480 -- "$py" -m pytest -n 0 -p no:cacheprovider -o xfail_strict=true -ra --timeout=90 \
+            --junitxml="$RUNNER_TEMP/qual-842-remote.xml" \
+            tests/test_remote_engines.py::test_a_remote_model_operation_recovers_only_through_its_recorded_engine \
+            tests/test_remote_engines.py::test_remote_model_recovery_honours_retry_after_on_its_own_engine_through_the_maintenance_pass \
+            tests/test_remote_review_seats.py::test_result_wave_opens_paged_inputs_at_the_posted_paths_and_rejoins \
+            tests/test_remote_review_seats.py::test_result_inputs_survive_a_proven_staging_retry_but_not_a_second_post \
+            tests/test_remote_review_seats.py::test_a_writable_seat_of_a_folderless_result_is_refused_typed_before_anything_is_staged
+      - name: Retained settlement, review pricing and collection projections
+        if: matrix.lane == 'core'
+        run: |
+          py="$(python -c 'import pathlib, sys; print(pathlib.Path(sys.executable).as_posix(), end="")')"
+          "$py" -I -S scripts/safe_test.py --timeout 480 -- "$py" -m pytest -n 0 -p no:cacheprovider -o xfail_strict=true -ra --timeout=90 \
+            --junitxml="$RUNNER_TEMP/qual-842-settlement.xml" \
+            tests/test_delegate_collection_recovery.py::test_abandoned_review_retries_only_its_retained_terminal_bill \
+            tests/test_review_price.py tests/test_review_record_card_projection.py \
+            tests/test_presence_moved_warm_members.py tests/test_review_cycles_dispatch.py \
+            tests/test_words_glossary_static.py tests/test_plan_collection_index.py \
+            tests/test_review_cost_knowledge.py tests/test_reviewer_panel_policy.py \
+            tests/test_review_explicit_continuation.py::test_continued_review_card_keeps_prior_wave_charges_and_coverage \
+            tests/test_review_ledger.py::test_slot_executions_carry_and_bind_the_record_id
+      - name: "W3 review bills: execution kind, unpriced native credits, shared projection, session states, binding"
+        if: matrix.lane == 'core'
+        run: |
+          py="$(python -c 'import pathlib, sys; print(pathlib.Path(sys.executable).as_posix(), end="")')"
+          "$py" -I -S scripts/safe_test.py --timeout 480 -- "$py" -m pytest -n 0 -p no:cacheprovider -o xfail_strict=true -ra --timeout=90 \
+            --junitxml="$RUNNER_TEMP/qual-842-w3.xml" \
+            tests/test_context_review_block.py::test_latest_review_price_keeps_execution_kind_beside_subscription_hint \
+            tests/test_native_review_context_facts.py::test_native_episode_does_not_lose_unpriced_credit_selections \
+            tests/test_plan_organ_gaps.py::test_plan_live_and_late_raw_bills_share_the_same_cost_projection \
+            tests/test_review_model_override.py::test_retrieving_seat_sends_under_the_row_plan_profile_not_the_original_slot \
+            tests/test_review_session_delivery.py::test_failed_session_state_is_an_error_actor_not_a_verdict \
+            tests/test_subscription_reviewer_binding.py \
+            tests/test_session_cost_coverage.py::test_continued_review_counts_booked_included_runs_without_hiding_paid_successor \
+            tests/test_session_cost_coverage.py::test_continued_review_retains_exact_cash_and_unknown_total \
+            tests/test_session_cost_coverage.py::test_actual_continued_review_collects_partial_cost_once \
+            tests/test_session_input_events.py::test_review_chain_observation_is_per_run_not_final_chain_sum \
+            tests/test_session_input_events.py::test_actual_review_continuations_emit_each_run_once
+      - name: "D05 composition: mapped review material, frame guidance and preflight evidence"
+        if: matrix.lane == 'core'
+        run: |
+          py="$(python -c 'import pathlib, sys; print(pathlib.Path(sys.executable).as_posix(), end="")')"
+          "$py" -I -S scripts/safe_test.py --timeout 480 -- "$py" -m pytest -n 0 -p no:cacheprovider -o xfail_strict=true -ra --timeout=90 \
+            --junitxml="$RUNNER_TEMP/qual-842-d05.xml" \
+            tests/test_remote_review_seats.py::test_every_result_seat_reads_one_brief_and_a_remote_one_gets_exactly_what_it_names \
+            tests/test_remote_review_seats.py::test_remote_result_refuses_unbound_sources_before_retaining_a_new_subject \
+            tests/test_remote_review_seats.py::test_retained_inputs_use_one_spool_and_are_not_reopened \
+            tests/test_remote_review_seats.py::test_result_host_inputs_reach_the_mapped_post_at_its_text_limit \
+            tests/test_two_part_brief.py::test_a_framed_packet_fits_the_installed_screen_rules_at_the_actual_chat_boundary \
+            tests/test_commit_review_task_evidence.py::test_real_packet_assembly_carries_the_frames_section_and_nothing_else_changes \
+            tests/test_preflight_receipts.py::test_the_exhibit_never_claims_a_run_for_a_candidate_edited_after_it \
+            tests/test_preflight_receipts_consumers.py::test_a_selected_red_run_of_earlier_bytes_reaches_a_public_review_as_their_history_never_this_subjects \
+            tests/test_preflight_receipts_consumers.py::test_a_run_that_minted_no_proof_states_what_its_runner_observed_and_never_running \
+            tests/test_receptive_commit_review.py::test_a_held_collection_keeps_the_paid_wave_s_own_tests_fact
+      - name: Review charging, owner custody and addressed continuation regressions
+        if: matrix.lane == 'core'
+        run: |
+          py="$(python -c 'import pathlib, sys; print(pathlib.Path(sys.executable).as_posix(), end="")')"
+          "$py" -I -S scripts/safe_test.py --timeout 660 -- "$py" -m pytest -n 0 -p no:cacheprovider -o xfail_strict=true -ra --timeout=90 \
+            --junitxml="$RUNNER_TEMP/qual-842-w5-review.xml" \
+            tests/test_native_review_context_facts.py::test_native_episode_cash_fold_agrees_with_addressed_ledger \
+            tests/test_native_review_context_facts.py::test_native_raw_review_create_veto_does_not_emit_or_stamp_an_unsent_round \
+            tests/test_review_ledger_settlement.py::test_a_late_execution_never_borrows_another_waves_projection \
+            tests/test_review_owner_batches.py \
+            tests/test_deep_review_slot.py tests/test_deep_review_lease.py tests/test_deep_review_retrieving_only.py \
+            tests/test_headless_task_artifacts.py::test_external_child_task_budget_uses_parent_drive_state \
+            tests/test_review_explicit_continuation.py::test_a_successor_is_sent_only_into_the_store_that_admitted_its_stopped_run
+      - name: Account window, fallback, cancellation and dispatch timing
+        if: matrix.lane == 'core'
+        run: |
+          py="$(python -c 'import pathlib, sys; print(pathlib.Path(sys.executable).as_posix(), end="")')"
+          "$py" -I -S scripts/safe_test.py --timeout 480 -- "$py" -m pytest -n 0 -p no:cacheprovider -o xfail_strict=true -ra --timeout=90 \
+            --junitxml="$RUNNER_TEMP/qual-842-w5-timing.xml" \
+            tests/test_claudexor_context_evidence.py::test_window_inheritance_compares_confirmed_subscription_profiles \
+            tests/test_llm_claudexor.py::test_a_round_names_the_engines_account_choice_and_its_time_until_dispatch \
+            tests/test_llm_claudexor.py::test_operation_observer_has_recovery_identity_without_provider_content \
+            tests/test_llm_claudexor.py::test_only_exact_pre_admission_create_refusal_releases_the_attempt \
+            tests/test_llm_claudexor.py::test_caller_control_before_create_proves_no_dispatch \
+            tests/test_llm_claudexor.py::test_async_cancellation_preserves_io_ownership_outside_polling \
+            tests/test_llm_claudexor.py::test_async_cancellation_leaves_io_owner_to_cancel_and_close \
+            tests/test_review_operation_lifetime.py::test_stop_restart_and_settled_cancellation_bind_the_operation \
+            tests/test_quota_fallback.py \
+            tests/test_model_operation_activity.py::test_observed_phases_deduplicate_and_rejoin_one_generation \
+            tests/test_model_operation_activity.py::test_a_sent_attempts_context_reaches_its_activity_record_bound_to_its_ledger_row \
+            tests/test_model_operation_activity.py::test_definite_create_refusal_does_not_claim_a_rejoin \
+            tests/test_model_operation_activity.py::test_engine_pre_dispatch_terminal_refusal_never_attests_a_send \
+            tests/test_activity_gateway_producers.py::test_activity_renders_the_real_gateway_members_without_inventing_unknowns \
+            tests/test_activity_gateway_producers.py::test_a_census_behind_a_retry_lends_the_running_attempt_none_of_its_words \
+            tests/test_activity_gateway_producers.py::test_a_queue_behind_a_retry_lends_the_census_words_no_time \
+            tests/test_activity_gateway_producers.py::test_activity_joins_a_helpers_phase_and_time_only_for_the_same_attempt
+      - name: Published client contract document
+        if: matrix.lane == 'core'
+        run: |
+          py="$(python -c 'import pathlib, sys; print(pathlib.Path(sys.executable).as_posix(), end="")')"
+          "$py" -I -S scripts/safe_test.py --timeout 300 -- "$py" -m pytest -n 0 -p no:cacheprovider -o xfail_strict=true -ra --timeout=90 \
+            --junitxml="$RUNNER_TEMP/qual-842-contract.xml" \
+            tests/test_client_contract_doc.py tests/test_client_contract_coverage.py tests/test_gateway_client_contract.py
+      - name: Report exact case counts; do not treat skipped credit checks as passes
+        if: matrix.lane == 'core'
+        run: |
+          python -I -S - "$RUNNER_TEMP" "$RUNNER_OS" <<'PY'
+          import os
+          import sys
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+
+          root = Path(sys.argv[1])
+          seen = set()
+          skipped = set()
+          # The Windows fixture does not implement POSIX mode bits; it is not a credit check.
+          # Any other skip on any lane fails here: a skipped case is never reported as a pass.
+          skips_allowed = {('tests.test_review_price', 'test_the_publication_is_owner_only_even_over_a_wider_file')} if sys.argv[2] == 'Windows' else set()
+          groups = 0
+          total = 0
+          exact_counts = {'remote': 5, 'd05': 24, 'w5-review': 73, 'w5-timing': 65}
+          for group in ('routing', 'interfaces', 'remote', 'settlement', 'w3', 'd05', 'w5-review', 'w5-timing', 'contract'):
+              if group == 'remote' and sys.argv[2] == 'Windows':
+                  continue
+              groups += 1
+              rows = list(ET.parse(root / f'qual-842-{group}.xml').getroot().iter('testcase'))
+              if not rows:
+                  raise SystemExit(f'{group}: no cases')
+              if group in exact_counts and len(rows) != exact_counts[group]:
+                  raise SystemExit(f'{group}: expected {exact_counts[group]} cases, got {len(rows)}')
+              skips = []
+              for row in rows:
+                  key = row.get('classname'), row.get('name')
+                  if key in seen or any(row.find(kind) is not None for kind in ('failure', 'error')):
+                      raise SystemExit(f'{group}: duplicate or nonpassing case {key}')
+                  seen.add(key)
+                  if row.find('skipped') is not None:
+                      if key not in skips_allowed:
+                          raise SystemExit(f'{group}: skipped case {key}')
+                      skipped.add(key)
+                      skips.append(key[1])
+              total += len(rows) - len(skips)
+              message = f'{group}: {len(rows) - len(skips)} passed; {len(skips)} skipped ({", ".join(skips) or "none"})'
+              print(message)
+              with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a', encoding='utf-8') as summary:
+                  summary.write(f'- {message}\n')
+          if skipped != skips_allowed:
+              raise SystemExit(f"Expected {skips_allowed} skips, got {skipped}")
+          print(f'{sys.argv[2]}: {total} distinct cases passed across {groups} groups')
+          PY
+      - name: Targeted lint, domains and generated inventories
+        if: matrix.lane == 'core' && runner.os == 'Linux'
+        run: |
+          git diff --name-only --diff-filter=ACMR -z "$CONTRIBUTION_BASE" HEAD -- '*.py' \
+            | xargs -0r python -m ruff check --select F --
+          python -I -S scripts/safe_test.py --timeout 480 -- python -m pytest -n 0 -p no:cacheprovider -o xfail_strict=true -ra --timeout=90 \
+            tests/test_docs_sync.py tests/test_domain_manifest.py tests/test_domain_report.py \
+            tests/test_architecture_facts.py tests/test_generated_inventories.py tests/test_gateway_parity.py \
+            tests/test_gateway_abi3_removals.py
+      - name: Size and book ratchets against the specified base
+        if: matrix.lane == 'core' && runner.os == 'Linux'
+        env:
+          OURO_SIZE_RATCHET_BASE_REF: ${{ env.CONTRIBUTION_BASE }}
+          OURO_BOOK_GROWTH_MODE: block
+        # Only this invocation has local single-change semantics. Keep the actual
+        # GitHub event for every other step; preserve the explicit base and block mode.
+        run: |
+          junit="$RUNNER_TEMP/qual-842-size.xml"
+          env -u GITHUB_EVENT_NAME python -m pytest -o addopts= -o xfail_strict=true -q -ra \
+            --timeout=120 -m size_ratchet --junitxml="$junit" \
+            tests/test_smoke.py tests/test_repo_health_smoke.py tests/test_reference_book_budgets.py
+          python -I -S - "$junit" <<'PY'
+          import sys
+          from xml.etree import ElementTree as ET
+
+          cases = list(ET.parse(sys.argv[1]).getroot().iter('testcase'))
+          identities = {(case.get('classname'), case.get('name')) for case in cases}
+          nonpassing = [case.get('name') for case in cases if any(
+              case.find(kind) is not None for kind in ('skipped', 'error', 'failure'))]
+          if len(cases) != 11 or len(identities) != 11 or nonpassing:
+              raise SystemExit(f'Expected 11 distinct passing size cases; got {len(cases)} rows, '
+                               f'{len(identities)} distinct; non-passing: {nonpassing}')
+          print('11 distinct size and book cases passed; raw JUnit stays on the runner')
+          PY
+      - name: Credit UI and selected neighboring client tests (no browser)
+        if: matrix.lane == 'core' && runner.os == 'Linux'
+        run: |
+          python -I -S scripts/safe_test.py --timeout 240 -- node --test --test-concurrency=1 --test-timeout=90000 \
+            web/tests/account_credits.test.js web/tests/account_resources.test.js \
+            web/tests/consciousness_status.test.js \
+            web/tests/cost_period.test.js web/tests/cost_presentation.test.js \
+            web/tests/model_wait.test.js web/tests/onboarding_summary.test.js \
+            web/tests/onboarding_wizard_render.test.js web/tests/quota_window_facts.test.js \
+            web/tests/settings_search.test.js web/tests/harness_accounts.test.js \
+            web/tests/harness_accounts_restart.test.js web/tests/claudexor_status_store.test.js \
+            web/tests/review_record_card.test.js web/tests/activity_elapsed_words.test.js web/tests/activity_work_truth.test.js \
+            web/tests/confirm_dialog.test.js web/tests/wire_contract.test.js web/tests/settings_accounts.test.js web/tests/harness_login_cards.test.js web/tests/no_undef.test.js
+      - name: Install locked Playwright Chromium and WebKit with the pinned driver Node
+        if: matrix.lane == 'browser'
+        timeout-minutes: 25
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/qual-842-browsers
+        # Selected SPA fixtures use Playwright headless, not the browser-tools Chrome
+        # for Testing or the separate-UI Caddy fixture. Match the partial UI workflow.
+        run: python -I -S scripts/ci_browser_install.py --attempt-seconds 180 --pinned-node chromium webkit
+      - name: Run the exact credit, Setup and continued review card UI cases on each engine
+        if: matrix.lane == 'browser'
+        timeout-minutes: 24
+        env:
+          OUROBOROS_RUN_UI_SMOKE: '1'
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/qual-842-browsers
+          PLAYWRIGHT_NODEJS_PATH: ${{ github.workspace }}/node-standalone/bin/node
+        run: |
+          private="$RUNNER_TEMP/qual-842-private"
+          mkdir "$private"
+          check_ui() {
+            local lane="$1"
+            shift
+            OUROBOROS_UI_EVIDENCE_DIR="$RUNNER_TEMP/qual-842-frames/$lane" \
+              python -I -S scripts/safe_test.py --timeout 420 --evidence-dir "$private/raw/$lane" -- \
+              python -m pytest -o addopts= -o xfail_strict=true -o junit_family=xunit1 -p no:cacheprovider \
+                -n 0 -m ui_browser -q -ra --tb=short --timeout=120 --junitxml="$private/$lane.xml" "$@"
+            python -I -S - "$private/$lane.xml" "$lane" <<'PY'
+          import sys
+          from xml.etree import ElementTree as ET
+
+          result = ET.parse(sys.argv[1]).getroot()
+          cases = result.findall('.//testcase')
+          bad = [case.get('name') for case in cases if any(
+              case.find(kind) is not None for kind in ('skipped', 'error', 'failure'))]
+          unique = {(case.get('classname'), case.get('name')) for case in cases}
+          engine = sys.argv[2]
+          expected = 21
+          if len(cases) != expected or len(unique) != expected or bad:
+              raise SystemExit(f'Expected {expected} distinct passing UI cases; got {len(cases)} rows, '
+                               f'{len(unique)} distinct; non-passing: {bad}')
+          leaving = 'test_leaving_accounts_page_with_an_unanswered_write_tells_the_open_window_once'
+          navigation = {case.get('name') for case in cases if case.get('name', '').startswith(leaving + '[')}
+          if navigation != {f'{leaving}[{answer}-answer]' for answer in ('lost', 'unread', 'refused')}:
+              raise SystemExit(f'Missing or unexpected credit navigation cases: {sorted(navigation)}')
+          review = [p.get('value') for case in cases
+                    if case.get('name') in ('test_continued_review_card_shows_partial_wave_total', 'test_mixed_codex_review_card_distinguishes_included_from_credits')
+                    for p in case.findall('./properties/property') if p.get('name') == 'browser_engine']
+          if review != [engine, engine]:
+              raise SystemExit(f'Expected the review card to report {engine}; got {review}')
+          print(f'{expected} distinct UI cases passed on the {engine} lane; review card engine confirmed')
+          PY
+          }
+          # Credit UI: 18 cases, including two Agents comparisons and three that leave the writing page (lost, unread and refused).
+          # Setup and two review card cases; each card renders both viewports.
+          for engine in chromium webkit; do
+            OUROBOROS_UI_BROWSER_ENGINE="$engine" check_ui "$engine" \
+              tests/test_account_credits_browser.py \
+              tests/test_subscription_setup_browser.py::test_unfinished_fallback_and_paid_neighbour_survive_a_subscription_main \
+              tests/test_review_pool_card_browser.py::test_continued_review_card_shows_partial_wave_total \
+              tests/test_review_pool_card_browser.py::test_mixed_codex_review_card_distinguishes_included_from_credits
+          done
+      - name: Run the exact Costs UI cases once (both fixtures parametrize their own engine)
+        if: matrix.lane == 'browser'
+        timeout-minutes: 20
+        env:
+          OUROBOROS_RUN_UI_SMOKE: '1'
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/qual-842-browsers
+          PLAYWRIGHT_NODEJS_PATH: ${{ github.workspace }}/node-standalone/bin/node
+          OUROBOROS_UI_EVIDENCE_DIR: ${{ runner.temp }}/qual-842-frames/costs
+        run: |
+          private="$RUNNER_TEMP/qual-842-private"
+          python -I -S scripts/safe_test.py --timeout 420 --evidence-dir "$private/raw/costs" -- \
+            python -m pytest -o addopts= -o xfail_strict=true -p no:cacheprovider \
+            -n 0 -m ui_browser -q -ra --tb=short --timeout=120 --junitxml="$private/costs.xml" \
+            tests/test_dashboard_settings_browser.py::test_account_credit_counts_are_readable_with_the_same_profile_and_two_payers \
+            tests/test_secondary_hierarchy_browser.py::test_costs_names_the_known_spend_with_what_is_still_open_before_anything_else \
+            tests/test_secondary_hierarchy_browser.py::test_costs_shows_unpriced_usage_beside_zero_known_spend
+          python -I -S - "$private/costs.xml" <<'PY'
+          import sys
+          from xml.etree import ElementTree as ET
+
+          result = ET.parse(sys.argv[1]).getroot()
+          cases = result.findall('.//testcase')
+          bad = [case.get('name') for case in cases if any(
+              case.find(kind) is not None for kind in ('skipped', 'error', 'failure'))]
+          unique = {(case.get('classname'), case.get('name')) for case in cases}
+          if len(cases) != 14 or len(unique) != 14 or bad:
+              raise SystemExit(f'Expected 14 distinct passing Costs cases; got {len(cases)} rows, '
+                               f'{len(unique)} distinct; non-passing: {bad}')
+          print('14 distinct Costs cases passed')
+          PY
+      - name: Match the captured frames against the one expected list (names, widths, nothing else)
+        if: matrix.lane == 'browser'
+        id: frames
+        run: |
+          python -I -S - <<'PY'
+          import hashlib
+          import os
+          import struct
+          import sys
+          from pathlib import Path
+
+          root = Path(os.environ['RUNNER_TEMP']) / 'qual-842-frames'
+          expected = {}
+          for raw in os.environ['FRAMES'].splitlines():
+              if not raw.strip():
+                  continue
+              path, width = raw.split()
+              for engine in ('chromium', 'webkit'):
+                  name = path.replace('@engine', engine)
+                  if name in expected:
+                      raise SystemExit(f'duplicate expected frame: {name}')
+                  expected[name] = None if width == 'any' else int(width)
+          if len(expected) != 140:
+              raise SystemExit(f'expected list must name 140 files after engine expansion; got {len(expected)}')
+          if root.is_symlink() or not root.is_dir():
+              raise SystemExit('Missing or non-directory frame root')
+
+          def fail_scan(error):
+              raise error
+
+          actual = set()
+          for directory, folders, files in os.walk(root, onerror=fail_scan):
+              for folder in folders:
+                  if (Path(directory) / folder).is_symlink():
+                      raise SystemExit('Symlinked frame directory is not evidence')
+              for file in files:
+                  frame = Path(directory) / file
+                  name = frame.relative_to(root).as_posix()
+                  if frame.is_symlink() or not frame.is_file() or frame.suffix != '.png':
+                      raise SystemExit(f'Only regular PNG files are frame evidence: {name}')
+                  actual.add(name)
+          missing = sorted(set(expected) - actual)
+          extra = sorted(actual - set(expected))
+          if missing or extra:
+              raise SystemExit(f'frames differ from the list; missing: {missing}; not in the list: {extra}')
+          lines = []
+          for name in sorted(expected):
+              frame = root / name
+              raw = frame.read_bytes()
+              if len(raw) < 33 or raw[:16] != b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR':
+                  raise SystemExit(f'Not a PNG frame: {name}')
+              width, height = struct.unpack('>II', raw[16:24])
+              if width == 0 or height == 0:
+                  raise SystemExit(f'Empty PNG frame: {name}')
+              if expected[name] is not None and width != expected[name]:
+                  raise SystemExit(f'Expected {expected[name]} px capture: {name} is {width} px')
+              print(f'{hashlib.sha256(raw).hexdigest()}  {name}  {width}x{height}')
+              lines.append(str(frame))
+          with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a', encoding='utf-8') as summary:
+              summary.write(f'- {len(expected)} expected PNG frames matched by name and width; no other file under the frame root\n')
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+              out.write('paths<<EOF\n' + '\n'.join(lines) + '\nEOF\n')
+          print(f'{len(expected)} frames match the list; file identity and PNG geometry are evidence of capture, not of legibility')
+          PY
+      - name: Upload only the frames named in the list
+        if: matrix.lane == 'browser'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: qual-842-synthetic-frames-${{ env.CANDIDATE_COMMIT }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.frames.outputs.paths }}
+          retention-days: 3
+          if-no-files-found: error
+      - name: Check the allowance wording in Costs on a real candidate server (no frames kept)
+        if: matrix.lane == 'browser'
+        timeout-minutes: 45
+        env:
+          OUROBOROS_UI_EVIDENCE_DIR: ''
+          OUROBOROS_RUN_UI_SMOKE: '1'
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/qual-842-browsers
+          PLAYWRIGHT_NODEJS_PATH: ${{ github.workspace }}/node-standalone/bin/node
+        run: |
+          private="$RUNNER_TEMP/qual-842-private"
+          python -I -S scripts/safe_test.py --timeout 2500 --evidence-dir "$private/raw/allowance" -- \
+            python -m pytest -o addopts= -o xfail_strict=true -p no:cacheprovider \
+            -n 0 -m ui_browser -q -ra --tb=short --timeout=600 --junitxml="$private/allowance.xml" \
+            tests/test_costs_allowance_browser.py
+          python -I -S - "$private/allowance.xml" <<'PY'
+          import sys
+          from xml.etree import ElementTree as ET
+
+          result = ET.parse(sys.argv[1]).getroot()
+          cases = result.findall('.//testcase')
+          bad = [case.get('name') for case in cases if any(
+              case.find(kind) is not None for kind in ('skipped', 'error', 'failure'))]
+          unique = {(case.get('classname'), case.get('name')) for case in cases}
+          if len(cases) != 4 or len(unique) != 4 or bad:
+              raise SystemExit(f'Expected 4 distinct passing allowance cases; got {len(cases)} rows, '
+                               f'{len(unique)} distinct; non-passing: {bad}')
+          print('4 distinct allowance cases passed')
+          PY
