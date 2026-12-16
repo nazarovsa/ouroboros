@@ -1,0 +1,1380 @@
+# Temporary, keyless qualification; not a release, full test run or product file.
+# Substitute the reviewed product tree and the exact pre-contribution parent, then place
+# only this file at .github/workflows/qual-git.yml in one commit directly above
+# the product commit. Push a new qualification/git-capture-* branch once. Never merge it.
+name: Qualify Git capture and integration
+
+'on':
+  push:
+    branches: ['qualification/git-capture-*']
+    paths: ['.github/workflows/qual-git.yml']
+
+permissions:
+  contents: read
+
+env:
+  EXPECTED_TREE: 'cc00417f300eb22652749a12db0714f2cd71610a'
+  SIZE_BASE: 'd6975611745d94253ffced3e9d5c6f676d1507c7'
+  QUAL_PATH: .github/workflows/qual-git.yml
+  WITNESS: >-
+    tests/test_qual_git_eol_witness.py::test_same_fixture_observes_capture_and_release[phantom]
+    tests/test_qual_git_eol_witness.py::test_same_fixture_observes_capture_and_release[real-edit]
+  WINDOWS_WITNESS: >-
+    tests/test_qual_git_eol_witness.py::test_windows_delete_sharing_is_not_a_successful_delivery[locked]
+    tests/test_qual_git_eol_witness.py::test_windows_delete_sharing_is_not_a_successful_delivery[unlocked]
+  CAPTURE: >-
+    tests/test_headless_workspace_patch.py::test_workspace_capture_elides_only_proven_raw_matches=5
+    tests/test_private_copy_primitive.py::test_snapshot_and_delegated_result_leave_untouched_raw_crlf_as_the_base=2
+    tests/test_storage_free_safety.py::test_a_tracked_file_standing_as_its_baseline_goes_though_its_clean_form_differs[phantom]
+    tests/test_storage_free_safety.py::test_a_tracked_file_standing_as_its_baseline_goes_though_its_clean_form_differs[real-edit]
+    tests/test_storage_free_safety.py::test_a_file_whose_bytes_equal_its_clean_form_goes_under_the_same_attributes
+    tests/test_storage_free_safety.py::test_a_file_whose_bytes_differ_from_its_clean_form_stays
+    tests/test_storage_free_safety.py::test_a_copy_whose_capture_failed_stays_whole
+    tests/test_snapshot_file_inputs.py::test_whole_snapshot_reads_diff_files_once_without_literal_path_batches
+    tests/test_snapshot_file_inputs.py::test_git_checkout_keeps_git_s_representation_and_normal_patch_semantics=5
+    tests/test_snapshot_file_inputs.py::test_a_concurrent_owner_edit_of_a_document_input_refuses_the_binary_result
+    tests/test_delegated_released_copies.py::test_a_same_size_edit_in_the_index_tick_reaches_the_snapshot_commit
+    tests/test_work_domain.py::test_cached_patch_observation_borrows_work_objects_without_forwarding_service_alternates[native]
+  NATIVE: >-
+    tests/test_isolated_project_copies.py::test_clean_copy_uses_the_plain_door_only_when_raw_crlf_is_the_only_difference[untouched]
+    tests/test_isolated_project_copies.py::test_clean_copy_uses_the_plain_door_only_when_raw_crlf_is_the_only_difference[edited]
+    tests/test_isolated_project_copies.py::test_clean_copy_uses_the_plain_door_only_when_raw_crlf_is_the_only_difference[edited-with-real-drift]
+    tests/test_isolated_copy_corrections.py::test_index_dirty_worktree_keeps_the_commit_choice=3
+    tests/test_isolated_project_copies.py::test_a_clean_copy_refuses_a_later_index_split_before_any_write=4
+    tests/test_isolated_project_copies.py::test_plain_copy_preserves_conflict_stages_refuses_hidden_choices_and_stages_intent=4
+    tests/test_isolated_project_copies.py::test_copy_only_refuses_a_file_directory_collision_with_a_separate_index_choice=2
+    tests/test_isolated_copy_corrections.py::test_clean_copies_synthesize_disjoint_hunks_on_same_file=3
+    tests/test_isolated_copy_corrections.py::test_clean_copies_real_conflict_retains_both_results
+    tests/test_isolated_project_copies.py::test_three_way_apply_conflict_with_written_files_is_not_a_clean_refusal
+    tests/test_isolated_project_copies.py::test_three_way_prewrite_rejection_stays_retryable
+    tests/test_isolated_project_copies.py::test_three_way_staging_failure_preserves_identical_parent_edit=2
+    tests/test_isolated_copy_corrections.py::test_indexed_apply_checks_cached_merge_support_before_writing=2
+    tests/test_isolated_copy_corrections.py::test_a_failed_staging_does_not_reverse_an_already_staged_identical_hunk
+    tests/test_isolated_project_copies.py::test_patch_exit_does_not_hide_a_working_file_left_behind=2
+    tests/test_isolated_project_copies.py::test_source_drift_and_wrong_parent_keep_captured_copy
+    tests/test_isolated_project_copies.py::test_a_flagged_entry_really_stages_and_keeps_its_flag=3
+    tests/test_isolated_project_copies.py::test_a_hidden_local_edit_stages_with_the_entry_the_child_edited
+    tests/test_isolated_project_copies.py::test_a_genuine_index_failure_reverses_the_tree_and_restores_only_its_own_entries=4
+    tests/test_isolated_project_copies.py::test_the_ignore_rules_the_apply_leaves_decide_for_new_paths=2
+    tests/test_isolated_copy_corrections.py::test_successful_indexed_apply_does_not_take_a_new_index_selection
+    tests/test_isolated_copy_corrections.py::test_unchanged_index_choices_are_named_without_a_verdict_file
+  DELEGATED: >-
+    tests/test_isolated_copy_corrections.py::test_unindexed_delivery_crosses_two_native_captures_without_staging=13
+    tests/test_isolated_copy_corrections.py::test_a_received_git_hop_promoted_to_file_requires_the_raw_source=10
+    tests/test_isolated_copy_corrections.py::test_many_staged_removals_cross_two_native_captures_with_an_ordinary_patch
+    tests/test_isolated_copy_corrections.py::test_empty_unborn_dispatch_preserves_the_apply_door_but_refuses_a_late_split=6
+    tests/test_delegate_retry_disposition.py::test_clean_delegated_dispatch_refuses_late_split_then_retries_whole_patch=2
+    tests/test_delegate_retry_disposition.py::test_unreceipted_legacy_capture_replays_its_raw_projection=3
+    tests/test_delegate_retry_disposition.py::test_saved_legacy_capture_is_decided_only_on_its_own_copy_captured_again=19
+    tests/test_delegate_retry_disposition.py::test_git_disposition_write_failure_preserves_effect_and_never_applies_twice[kept-index]
+    tests/test_delegate_retry_disposition.py::test_git_disposition_write_failure_preserves_effect_and_never_applies_twice[unchanged]
+    tests/test_delegate_retry_disposition.py::test_git_disposition_write_failure_preserves_effect_and_never_applies_twice[index_drift]
+    tests/test_delegate_retry_disposition.py::test_git_disposition_write_failure_preserves_effect_and_never_applies_twice[native_unwritten]
+    tests/test_native_directory_workspace.py::test_native_git_receives_complete_file_outputs=7
+    tests/test_delegated_file_outputs.py::test_a_staging_failure_reverses_and_restores_only_the_entries_it_changed=4
+    tests/test_delegated_file_outputs.py::test_direct_plain_git_rejection_is_proved_clean_without_a_second_apply=2
+    tests/test_delegated_file_outputs.py::test_delegated_index_read_nonstart_resolves_apply_intent=2
+    tests/test_delegated_file_outputs.py::test_file_only_failed_apply_reports_only_confirmed_write=2
+    tests/test_delegated_file_outputs.py::test_integration_discloses_the_actual_rollback_and_keeps_originals_on_failure=16
+    tests/test_delegated_file_outputs.py::test_an_exact_copied_file_compares_the_real_preimage_not_the_filtered_base
+    tests/test_delegated_file_outputs.py::test_an_unreversed_staging_failure_says_what_is_known_and_what_was_recorded=2
+    tests/test_delegated_file_outputs.py::test_an_assume_unchanged_entry_really_stages_and_keeps_its_flag
+    tests/test_delegated_file_outputs.py::test_a_large_ignored_output_keeps_a_bounded_typed_transfer_and_its_receipt=2
+    tests/test_workspace_file_outputs.py::test_legacy_file_results_under_ignore_rules_land_beside_the_text_patch
+    tests/test_workspace_file_outputs.py::test_a_failed_legacy_staging_undoes_text_patch_file_results_and_index=2
+    tests/test_workspace_file_outputs.py::test_windows_file_output_addresses_refuse_ambiguous_native_spelling=5
+    tests/test_delegate_retry_disposition.py::test_wrap_up_distinguishes_legacy_recovery_files_from_a_clean_modern_capture[clean]
+  CONTRACT: >-
+    tests/test_shared_result_acceptance.py::test_continue_and_the_tool_tell_apply_verify_accept_and_reject_apart
+    tests/test_shared_result_acceptance.py::test_the_tool_schema_offers_accept_as_judgment_not_verification
+    tests/test_shared_result_acceptance.py::test_ordinary_verdict_binds_consumed_shared_or_direct_result=3
+    tests/test_shared_result_acceptance.py::test_index_held_paths_read_as_the_capture_read_them=2
+    tests/test_continue_successor_integration.py::test_tool_description_and_continue_work_order_name_the_narrow_capability
+    tests/test_continue_successor_integration.py::test_successor_applies_a_finished_copy_after_its_execution_root_is_gone
+    tests/test_tool_execution_classification.py::test_native_review_and_git_codes_preserve_legacy_status_without_text_authority
+    tests/test_delegated_skill_payload.py::test_schema_and_docs_split_git_staging_from_payload_live_apply
+    tests/test_delegated_payload_custody.py::test_integrate_schema_states_the_finalization_consequence_and_the_reject_exit
+    tests/test_commit_index.py::test_the_calls_own_file_directory_switch_is_undone_without_a_warning=2
+  STRUCTURE: >-
+    tests/test_domain_manifest.py=22 tests/test_domain_report.py=4 tests/test_architecture_facts.py=31
+    tests/test_generated_inventories.py=29 tests/test_docs_sync.py=14
+    tests/test_module_handle_extraction.py=51 tests/test_tool_description_schemas.py=18
+    tests/test_tool_description_leads.py=2 tests/test_subagent_surface_descriptions.py=7
+    tests/test_tool_visibility_golden.py=7
+    tests/test_tool_connections.py::test_every_map_of_twelve_servers_with_instructions_keeps_its_recorded_bytes
+    tests/test_isolated_project_copies.py::test_odd_names_reach_git_literally
+    tests/test_work_domain.py::test_cached_patch_observation_borrows_work_objects_without_forwarding_service_alternates[managed]
+    tests/test_headless_workspace_patch.py::test_a_recovery_only_name_never_sends_its_staged_removal_as_a_git_patch=2
+    tests/test_headless_workspace_patch.py::test_recovery_spelling_only_excludes_the_same_workspace_entry=4
+    tests/test_workspace_file_outputs.py::test_backslash_file_route_keeps_exact_unapplied_postimage=8
+    tests/test_workspace_file_outputs.py::test_backslash_recovery_io_failure_keeps_capture_failed
+    tests/test_workspace_file_outputs.py::test_backslash_recovery_published_through_disposition_and_drive_retirement=3
+    tests/test_delegate_retry_disposition.py::test_legacy_backslash_recovery_lives_beside_published_patch=3
+    tests/test_delegate_retry_disposition.py::test_wrap_up_distinguishes_legacy_recovery_files_from_a_clean_modern_capture[recovery_only]
+    tests/test_delegate_retry_disposition.py::test_wrap_up_distinguishes_legacy_recovery_files_from_a_clean_modern_capture[mixed]
+    tests/test_work_domain.py::test_workspace_recovery_uses_literal_names_under_the_work_mapping
+    tests/test_work_domain_flows.py::test_mapped_work_file_result_prepares_sparse_bytes_and_keeps_failed_rollback=2
+    tests/test_delegate_retry_disposition.py::test_delegated_saved_recovery_path_cannot_also_be_applied[exact]
+    tests/test_delegate_retry_disposition.py::test_delegated_saved_recovery_path_cannot_also_be_applied[disjoint]
+    tests/test_workspace_file_outputs.py::test_native_saved_recovery_path_cannot_also_be_applied[exact]
+    tests/test_workspace_file_outputs.py::test_native_saved_recovery_path_cannot_also_be_applied[disjoint]
+  SIZE_WITNESSES: >-
+    tests/test_reference_book_budgets.py::test_a_change_does_not_grow_the_body_map
+    tests/test_reference_book_budgets.py::test_every_book_chapter_fits_one_default_read
+    tests/test_reference_book_budgets.py::test_a_change_does_not_grow_bible_or_the_prompts
+    tests/test_reference_book_budgets.py::test_a_change_does_not_grow_first_request_low_max
+    tests/test_reference_book_budgets.py::test_a_change_does_not_grow_first_request_nano
+    tests/test_reference_book_budgets.py::test_first_request_ratchet_is_symmetric_across_git_and_archive_and_includes_connections
+    tests/test_repo_health_smoke.py::test_checked_in_manifest_generator_check_is_exact
+    tests/test_smoke.py::test_no_oversized_modules tests/test_smoke.py::test_size_ratchet_manifest_matches_live_tree
+    tests/test_smoke.py::test_size_ratchet_transition_against_explicit_base
+    tests/test_smoke.py::test_no_extremely_oversized_functions
+  RUN_CASES: |
+    set -euo pipefail
+    lane=$1 commit=$2 ceiling=$3 per_test=$4; shift 4
+    [[ "$(git rev-parse HEAD)" == "$commit" ]]
+    raw="$QUAL_TMP/qual-private"
+    proof="$raw/$lane"
+    mkdir "$proof"
+    targets=()
+    for spec in "$@"; do targets+=("${spec%%=*}"); done
+    cmd=("$QUAL_PY" "$QUAL_TMP/qual-entry.py" -p no:cacheprovider --color=no "--timeout=$per_test" --tb=short "--ci-evidence-dir=$proof")
+    if [[ "$lane" == size ]]; then
+      # The push is transport, not release and not the comparison base.
+      unset GITHUB_EVENT_NAME
+      export OURO_SIZE_RATCHET_BASE_REF="$SIZE_BASE" OURO_BOOK_GROWTH_MODE=block
+      cmd+=(-o addopts= -m size_ratchet)
+    fi
+    rc=0
+    "$QUAL_PY" -I -S scripts/safe_test.py --timeout "$ceiling" --evidence-dir "$raw/safe/$lane" \
+      -- "${cmd[@]}" "${targets[@]}" > "$proof/private.log" 2>&1 || rc=$?
+    reader=0
+    LANE="$lane" CHECKED_COMMIT="$commit" SAFE_RC="$rc" PER_TEST="$per_test" REQUIRED="$*" "$QUAL_PY" -I -S "$QUAL_TMP/qual-check.py" || reader=$?
+    if (( rc != 0 )); then exit "$rc"; fi
+    exit "$reader"
+  # A pytest wrapper adds source coordinates only. The stock tests/ci_evidence.py
+  # remains the producer of selected node IDs, raw phase outcomes and the terminal session.
+  PYTEST_ENTRY: |
+    import json
+    from pathlib import Path
+    import sys
+
+    import pytest
+
+    repo = Path.cwd().resolve()
+    sys.path.insert(0, str(repo))  # same source precedence as python -m pytest
+
+    class Locations:
+        @pytest.hookimpl(hookwrapper=True)
+        def pytest_runtest_makereport(self, item, call):
+            report = (yield).get_result()
+            if not report.failed:
+                return
+            site = getattr(report.longrepr, 'reprcrash', None)
+            try:
+                relative = Path(site.path).resolve().relative_to(repo).as_posix()
+                line = int(site.lineno)
+            except (AttributeError, OSError, TypeError, ValueError):
+                relative, line = None, None
+            fact = dict(session=getattr(item.config, '_ci_evidence_session', None), nodeid=item.nodeid,
+                        phase=report.when, kind=type(call.excinfo.value).__name__ if call.excinfo else '',
+                        file=relative, line=line)
+            # Kept runner-private; no assertion operands, paths outside checkout or exception text in public output.
+            try:
+                with (Path(item.config.option.ci_evidence_dir) / 'locations.jsonl').open('a', encoding='utf-8') as out:
+                    out.write(json.dumps(fact) + '\n')
+            except OSError:
+                pass  # the reader will show a diagnostic gap; never replace the original exception
+
+    sys.exit(pytest.main(sys.argv[1:], plugins=[Locations()]))
+
+jobs:
+  qualify:
+    if: ${{ github.repository == 'razzant/ouroboros' && github.event.created && !github.event.deleted }}
+    name: ${{ matrix.leg }} (first attempt)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {leg: windows-wal, image: windows-latest, os: Windows, interpreter: shipped, journal: WAL}
+          - {leg: windows-persist, image: windows-latest, os: Windows, interpreter: setup-python, journal: PERSIST}
+          - {leg: ubuntu-wal, image: ubuntu-latest, os: Linux, interpreter: shipped, journal: WAL}
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: ${{ matrix.os == 'Windows' && 105 || 145 }}
+    env:
+      EXPECTED_JOURNAL: ${{ matrix.journal }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        timeout-minutes: 10
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Bind one new branch-only workflow and detach at the reviewed product
+        id: tree
+        timeout-minutes: 5
+        env:
+          EXPECTED_OS: ${{ matrix.os }}
+          EOL_WITNESS: |
+            """One exact synthetic source replayed on the base and on the candidate."""
+            import hashlib
+            import json
+            import os
+            from pathlib import Path
+            import stat
+            import subprocess
+
+            import pytest
+
+            from ouroboros import delegate_custody as custody, task_source_store as sources
+            from ouroboros.artifacts import task_artifact_dir_path
+            from ouroboros.headless import task_artifacts_dir
+            from tests._isolated_copy_shared import admit, case, parent_context
+            from tests._workspace_git import publish_capture
+            from tests.test_storage_free_safety import copies, _capture, _copy, _git, _prune  # copies is a fixture
+
+            def raw_git(root, *argv):
+                return subprocess.run(['git', '--no-optional-locks', *argv], cwd=root, check=True, capture_output=True).stdout
+
+            @pytest.mark.parametrize('kind', ['phantom', 'real-edit'])
+            def test_same_fixture_observes_capture_and_release(copies, request, kind):
+                data_dir, repo, copies_dir = copies
+                name, raw = 'a.txt', b'hi\r\n'
+                written = raw if kind == 'phantom' else b'hi\r\nthere\r\n'
+                _git(repo, 'config', 'core.autocrlf', 'false')
+                (repo / name).write_bytes(raw)
+                _git(repo, 'commit', '-q', '--allow-empty', '-am', 'fixture CRLF blob')
+                assert raw_git(repo, 'show', 'HEAD:a.txt') == raw
+                seen = (repo / name).stat()
+                os.utime(repo / name, ns=(seen.st_atime_ns - 10**10, seen.st_mtime_ns - 10**10))
+                _git(repo, 'update-index', '-q', '--refresh')
+                (repo / '.gitattributes').write_bytes(b'*.txt text eol=lf\n')
+                handle = _copy(copies)
+                path = Path(handle.path)
+                assert path.resolve().is_relative_to(copies_dir.resolve()) and path.resolve() != copies_dir.resolve()
+                (path / name).write_bytes(written)
+                seen = (path / name).stat()
+                os.utime(path / name, ns=(seen.st_atime_ns, seen.st_mtime_ns + 10**10))
+                (path / 'lf.txt').write_bytes(b'one\ntwo\n')
+                assert raw_git(path, 'show', f'{handle.base_sha}:a.txt') == raw
+                assert (path / name).read_bytes() == written
+                assert raw_git(path, 'diff', '--name-only', '-z', handle.base_sha) == b'a.txt\0'
+                manifest = _capture(copies, handle)
+                capture = task_artifacts_dir(data_dir, 'finished') / 'workspace.patch'
+                patch = capture.read_bytes() if capture.is_file() else b''
+                tracked = name in manifest.get('tracked_changed', [])
+                patch_tracks = b'diff --git a/a.txt b/a.txt' in patch
+                lf_patch = (manifest.get('untracked_included') == ['lf.txt'] and b'diff --git a/lf.txt b/lf.txt' in patch
+                            and b'+one\n+two\n' in patch)
+                unchanged_after_capture = (path / name).read_bytes() == written
+                git_version = raw_git(path, '--version').decode('ascii').strip()
+                removal = _prune(copies)['removed']
+                blobs = {sources.get_source_bytes(data_dir, 'finished', row['path'])
+                         for row in sources.list_sources(data_dir, 'finished', category='workspace_residual')
+                         if '/blobs/' in row['path']}
+                facts = dict(session=request.config._ci_evidence_session, kind=kind, git_version=git_version,
+                             raw_crlf=True, git_reports_path=True,
+                             capture_ready=manifest['status'] == 'ready_with_changes', tracked=tracked, patch_tracks=patch_tracks,
+                             lf_patch=lf_patch, unchanged_after_capture=unchanged_after_capture,
+                             lf_recoverable=b'one\ntwo\n' in blobs, real_edit_recoverable=kind == 'real-edit' and written in blobs,
+                             removed=removal, copy_exists=path.exists(), patch_survived=bool(patch) and capture.read_bytes() == patch)
+                out = Path(request.config.option.ci_evidence_dir) / f'witness-{kind}.json'
+                out.write_text(json.dumps(facts), encoding='utf-8')
+                assert facts['capture_ready'] and lf_patch and unchanged_after_capture and tracked == patch_tracks
+                assert removal in (0, 1) and facts['copy_exists'] == (removal == 0) and facts['patch_survived']
+                if kind == 'real-edit':
+                    assert tracked and b'+there\n' in patch
+
+            @pytest.mark.parametrize('kind', ['locked', 'unlocked'])
+            def test_windows_delete_sharing_is_not_a_successful_delivery(case, tmp_path, request, monkeypatch, kind):
+                """Real Git and a real Win32 handle in the test-owned repository, with an unlocked twin."""
+                import ctypes
+                from ctypes import wintypes
+                from ouroboros.tools import patch_staging
+                from ouroboros.tools.subagent_integration import _integrate_subagent_patch, _locate_child_patch
+
+                assert os.name == 'nt'
+                _, target, data, copies_dir = case
+                assert target.resolve().parent == tmp_path.resolve() and (target / '.git').is_dir()
+                victim, sibling, local = (target / name for name in ('BIBLE.md', 'a.txt', 'local.txt'))
+                paths = {victim.name, sibling.name}
+                before, neighbor = victim.read_bytes(), sibling.read_bytes()
+                wanted = neighbor + b'helper edit\n'
+                local_bytes = b'pre-existing unrelated work\n'
+                local.write_bytes(local_bytes)  # dirty source snapshot: on both trees, use the plain apply door
+                child, task = admit(case, 'child', 'parent')
+                binding = task['workspace_copy']
+                assert child.resolve().is_relative_to(copies_dir.resolve()) and child.resolve() != copies_dir.resolve()
+                assert Path(binding['source_root']).resolve() == target.resolve()
+                assert not binding['source_index_clean'] or binding['target_head'] != binding['baseline_sha']
+                assert (child / victim.name).read_bytes() == before and (child / sibling.name).read_bytes() == neighbor
+                (child / victim.name).unlink()
+                (child / sibling.name).write_bytes(wanted)
+                artifacts, manifest = publish_capture(data, task)
+                assert manifest['status'] == 'ready_with_changes' and set(manifest['tracked_changed']) == paths
+                patch = artifacts / 'workspace.patch'
+                saved = patch.read_bytes()
+                digest = hashlib.sha256(saved).hexdigest()
+                assert saved and manifest['sha256'] == digest
+                ctx = parent_context(case)
+                verdict_file = task_artifact_dir_path(data, 'parent') / 'subagent_patch_verdict_child.json'
+                assert not verdict_file.exists()
+                git_version = raw_git(target, '--version').decode('ascii').strip()
+                head = raw_git(target, 'rev-parse', 'HEAD')
+
+                def index(name):
+                    return raw_git(target, 'ls-files', '--stage', '-v', '-z', '--', name)
+
+                victim_index, sibling_index = index(victim.name), index(sibling.name)
+                assert victim_index and sibling_index and not index(local.name)
+                assert raw_git(target, 'show', ':BIBLE.md') == before and raw_git(target, 'show', ':a.txt') == neighbor
+
+                def file_state(path, original, delivered=None):
+                    try:
+                        info = path.lstat()
+                    except FileNotFoundError:
+                        return 'absent'
+                    if not stat.S_ISREG(info.st_mode):
+                        return 'other'
+                    value = path.read_bytes()
+                    return 'original' if value == original else 'delivered' if value == delivered else 'other'
+
+                actual_apply = patch_staging.git_apply
+                calls, forward = [], []
+                operations = {('--numstat', '-z'): 'numstat', ('-R', '--numstat', '-z'): 'reverse-numstat',
+                              (): 'apply', ('--reverse', '--check'): 'reverse-check',
+                              ('--check', '--reverse'): 'reverse-check', ('--reverse',): 'rollback'}
+
+                def observe(root, patch_path, flags, **options):
+                    assert Path(root).resolve() == target.resolve() and Path(patch_path).read_bytes() == saved
+                    flag_tuple = tuple(flags)
+                    assert flag_tuple in operations, 'unexpected Git apply flags for the plain-door witness'
+                    operation = operations[flag_tuple]
+                    if operation in ('numstat', 'reverse-numstat'):
+                        snapshot = lambda: (raw_git(target, 'rev-parse', 'HEAD'), index(victim.name), index(sibling.name),
+                                            file_state(victim, before), file_state(sibling, neighbor, wanted))
+                        original = snapshot()
+                        result = actual_apply(root, patch_path, flags, **options)
+                        assert snapshot() == original, 'a patch path reader changed the target'
+                    else:
+                        result = actual_apply(root, patch_path, flags, **options)
+                    calls.append([operation, result.returncode])
+                    if operation == 'apply':
+                        # Sample before the product stages, decides or attempts undo.
+                        forward.append([file_state(victim, before), file_state(sibling, neighbor, wanted)])
+                    return result
+
+                # Both the base and composed candidate resolve the path reads and live apply through this owner.
+                monkeypatch.setattr(patch_staging, 'git_apply', observe)
+                sharing = None
+                if kind == 'locked':
+                    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+                    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                                  wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+                    kernel.CreateFileW.restype = wintypes.HANDLE
+                    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+                    kernel.CloseHandle.restype = wintypes.BOOL
+                    # GENERIC_READ, SHARE_READ | SHARE_WRITE (no SHARE_DELETE), OPEN_EXISTING, NORMAL.
+                    handle = kernel.CreateFileW(str(victim), 0x80000000, 3, None, 3, 0x80, None)
+                    if handle in (None, ctypes.c_void_p(-1).value):
+                        raise ctypes.WinError(ctypes.get_last_error())
+                    try:
+                        with pytest.raises(OSError) as denied:
+                            victim.unlink()
+                        sharing = denied.value.winerror
+                        assert sharing in (32, 33) and file_state(victim, before) == 'original'
+                        reply = _integrate_subagent_patch(ctx, task_id='child')
+                        held_bytes = file_state(victim, before) == 'original'
+                    finally:
+                        assert kernel.CloseHandle(handle)
+                else:
+                    reply = _integrate_subagent_patch(ctx, task_id='child')
+                    held_bytes = False
+                writes = [result for operation, result in calls if operation == 'apply']
+                assert calls[:2] == [['numstat', 0], ['reverse-numstat', 0]] and len(writes) == len(forward) == 1
+                assert calls[2] == ['apply', writes[0]]
+                success = reply.startswith('✅ Integrated subagent patch')
+                refusal = reply.startswith(('⚠️ INTEGRATE_CONFLICT:', '⚠️ INTEGRATE_APPLY_UNKNOWN:'))
+                verdict = json.loads(verdict_file.read_text(encoding='utf-8')) if verdict_file.is_file() else {}
+                outcome = verdict.get('outcome')
+                [decision] = [row for row in custody.custody_rows(custody.custody_root(ctx))
+                              if row.get('type') == 'delegate_run_patch_verdict' and row.get('task_id') == 'parent'
+                              and row.get('child_task_id') == 'child']
+                bound = (verdict.get('schema_version') == 1 and verdict.get('tool') == 'integrate_subagent_patch' and verdict.get('parent_task_id') == 'parent'
+                         and verdict.get('child_task_id') == 'child' and set(verdict.get('files', [])) == paths
+                         and Path(verdict.get('target_root') or '.').resolve() == target.resolve()
+                         and verdict.get('patch_sha256') == digest and not verdict.get('custody_row_write_failed')
+                         and decision.get('pipeline') == 'subagent' and decision.get('patch_sha256') == digest
+                         and decision.get('disposition') == outcome and decision.get('applied') is verdict.get('applied')
+                         and Path(decision.get('target_root') or '.').resolve() == target.resolve()
+                         and decision.get('verdict_artifact_write_failed') is False
+                         and (not success or f'Verdict: {verdict_file}.' in reply))
+                # Use the same published-result reader as integration. Verdict success or a
+                # still-existing execution directory cannot stand in for the archived bytes.
+                located = _locate_child_patch(ctx, 'child')
+                archive_readback = False
+                if not isinstance(located, str):
+                    archived, record, _ = located
+                    archive_readback = (record.get('manifest_verified') is True and record.get('status') == 'ready_with_changes'
+                                        and record.get('sha256') == digest and archived.read_bytes() == saved)
+                v_index, a_index = index(victim.name), index(sibling.name)
+                facts = dict(session=request.config._ci_evidence_session, kind=kind, sharing_error=sharing, git_version=git_version,
+                             patch_sha256=digest, calls=calls, git_apply_exit=writes[0], forward=forward[0],
+                             success=success, refusal=refusal, held_bytes=held_bytes,
+                             victim=file_state(victim, before), victim_index='original' if v_index == victim_index else
+                             'absent' if not v_index else 'other', neighbor=file_state(sibling, neighbor, wanted),
+                             neighbor_index_unchanged=a_index == sibling_index,
+                             neighbor_staged=bool(a_index) and raw_git(target, 'show', ':a.txt') == wanted,
+                             warns_no_reapply='do not apply it again.' in reply.lower(),
+                             verdict_bound=bound, verdict=outcome if outcome in ('applied', 'conflict', 'partially_applied', 'apply_unknown') else None,
+                             verdict_applied=verdict.get('applied') if type(verdict.get('applied')) is bool else None,
+                             archive_readback=archive_readback, copy_present=child.is_dir())
+                (Path(request.config.option.ci_evidence_dir) / f'win-{kind}.json').write_text(json.dumps(facts), encoding='utf-8')
+                assert raw_git(target, 'rev-parse', 'HEAD') == head and local.read_bytes() == local_bytes and not index(local.name)
+                assert bound and archive_readback, 'the decision and its published patch must be readable on either tree'
+                if kind == 'locked':
+                    assert held_bytes and facts['victim'] == forward[0][0] == 'original'
+                    assert facts['verdict_applied'] is not None
+                else:
+                    assert (writes == [0] and forward == [['absent', 'delivered']] and success and not refusal
+                            and outcome == 'applied' and facts['verdict_applied'] is True
+                            and facts['victim'] == facts['victim_index'] == 'absent' and facts['neighbor'] == 'delivered'
+                            and facts['neighbor_staged'])
+          CHECK_REPORT: |
+            from collections import Counter, defaultdict
+            from functools import lru_cache
+            import ast, hashlib, json, os, re, subprocess, sys
+            from pathlib import Path
+
+            lane, rc = os.environ['LANE'], int(os.environ['SAFE_RC'])
+            tmp, repo = Path(os.environ['QUAL_TMP']).resolve(), Path.cwd().resolve()
+            proof = (tmp / 'qual-private' / lane).resolve()
+            commit = os.environ['CHECKED_COMMIT']
+            expected = {key.lower(): os.environ['GITHUB_' + key] for key in ('SHA', 'RUN_ID', 'RUN_ATTEMPT')}
+            runner_os = os.environ['RUNNER_OS']
+            phases = ('setup', 'call', 'teardown')
+            selector = re.compile(r'(tests/[A-Za-z0-9_]+\.py(?:::[A-Za-z0-9_]+)*)(?:\[[A-Za-z0-9_.-]+\])?')
+            session_pattern = re.compile(r'[0-9a-f]{32}')
+            witness = 'tests/test_qual_git_eol_witness.py'
+            errors = {'AssertionError', 'CalledProcessError', 'Failed', 'FileExistsError', 'FileNotFoundError',
+                      'ImportError', 'ModuleNotFoundError', 'OSError', 'OperationalError', 'PermissionError', 'RuntimeError',
+                      'RawProofError', 'TimeoutError', 'TypeError', 'ValueError', 'WorkerCrash'}
+            gaps, red, timeline = [], [], defaultdict(list)
+            journal, final_cases = defaultdict(list), defaultdict(list)
+            selected, final, session, collection = [], None, None, []
+            wanted = {}
+
+            for item in os.environ['REQUIRED'].split():
+                pattern, sep, count = item.partition('=')
+                if not selector.fullmatch(pattern) or pattern in wanted or (sep and not re.fullmatch(r'[1-9][0-9]*', count)):
+                    sys.exit('INCOMPLETE: invalid authored selector')
+                wanted[pattern] = int(count) if sep else 1
+
+            def git(*argv):
+                return subprocess.check_output(['git', '--no-optional-locks', *argv], cwd=repo, stderr=subprocess.DEVNULL)
+
+            def kind(row):
+                name = row.get('error_type')
+                return name if isinstance(name, str) and name in errors else 'unknown'
+
+            def read_json(path):
+                return json.loads(path.read_text(encoding='utf-8'))
+
+            def reports(row):
+                return (node(row) and row.get('phase') in (*phases, 'crash') and
+                        row.get('outcome') in ('passed', 'failed', 'skipped') and type(row.get('is_subtest')) is bool and
+                        ('wasxfail' in row or row['outcome'] != 'skipped') and
+                        (row.get('wasxfail') is None or isinstance(row['wasxfail'], str)))
+
+            def node(row):
+                return isinstance(row.get('nodeid'), str) and bool(row['nodeid'])
+
+            def covers(pattern, name):
+                if '[' in pattern or pattern == name:
+                    return pattern == name
+                return name.startswith(pattern + '::') if '::' not in pattern else name.startswith(pattern + '[') and name.endswith(']')
+
+            def signature(row):
+                return (row['phase'], row['outcome'], row['is_subtest'], row.get('wasxfail') is not None, row.get('error_type'))
+
+            try:
+                if git('rev-parse', 'HEAD').decode().strip() != commit:
+                    raise ValueError
+                tracked = set(git('ls-tree', '-r', '--name-only', '-z', commit).decode().split('\0'))
+            except (OSError, ValueError, subprocess.SubprocessError):
+                tracked = set()
+                gaps.append('tested checkout no longer matches the named commit')
+
+            try:
+                with (proof / 'events.jsonl').open(encoding='utf-8') as src:
+                    header = json.loads(next(src))
+                    if header['event'] != 'session' or not session_pattern.fullmatch(header['session']):
+                        raise ValueError
+                    session = header['session']
+                    for line_no, line in enumerate(src, 2):
+                        try:
+                            row = json.loads(line)
+                            event = row['event']
+                            if node(row) and event in ('start', 'finish'):
+                                timeline[row['nodeid']].append(event)
+                            elif event == 'report' and reports(row):
+                                timeline[row['nodeid']].append('report')
+                                journal[row['nodeid']].append((line_no, row))
+                            elif event == 'collection_error' and node(row):
+                                collection.append(row)
+                            else:
+                                raise ValueError  # these direct, non-sharded invocations declare no full-lane block
+                        except (AttributeError, KeyError, TypeError, ValueError):
+                            gaps.append(f'journal row {line_no}: malformed, truncated or unexpected')
+            except (AttributeError, KeyError, OSError, StopIteration, TypeError, ValueError):
+                gaps.append('incremental pytest journal unreadable, absent or without a valid session header')
+
+            try:
+                data = read_json(proof / 'results.json')
+                if ((proof / 'evidence-session-unavailable').exists() or type(data['format']) is not int or data['format'] != 1
+                    or not session or data['session'] != session or data['github'] != expected or not all(expected.values())
+                    or data['environment']['platform'] != runner_os or type(data['session_exit_code']) is not int):
+                    raise ValueError
+                final = data
+            except (AttributeError, KeyError, OSError, TypeError, ValueError):
+                gaps.append('no final pytest projection bound to the runner, attempt and journal session')
+
+            try:
+                [terminal] = (tmp / 'qual-private' / 'safe' / lane).glob('run-*/result.json')
+                receipt = read_json(terminal)
+                cmd = receipt['command']
+                flags = ['-o', 'addopts=', '-m', 'size_ratchet'] if lane == 'size' else []
+                if (receipt['execution'] != 'executed' or any(receipt[k] for k in
+                        ('stopped', 'launch_error', 'containment_error', 'evidence_error', 'evidence_fallback', 'source_gap'))
+                    or not isinstance(receipt['cleanup'], dict) or not isinstance(receipt['retention_reason'], str)
+                        or any(not isinstance(receipt['cleanup'].get(key), list) for key in ('released', 'retained'))
+                        or not isinstance(receipt['kept'], list) or not isinstance(receipt['containment_tokens'], list)
+                        or type(receipt['returncode']) is not int
+                    or receipt['returncode'] != rc or not isinstance(cmd, list) or len(cmd) < 9
+                    or Path(cmd[0]).resolve() != Path(os.environ['QUAL_PY']).resolve()
+                    or Path(cmd[1]).resolve() != tmp / 'qual-entry.py'
+                    or cmd[2:6] != ['-p', 'no:cacheprovider', '--color=no', '--timeout=' + os.environ['PER_TEST']]
+                    or cmd[6] != '--tb=short' or not cmd[7].startswith('--ci-evidence-dir=')
+                    or Path(cmd[7].split('=', 1)[1]).resolve() != proof or cmd[8:] != flags + list(wanted)):
+                    raise ValueError
+            except (AttributeError, IndexError, KeyError, OSError, TypeError, ValueError):
+                gaps.append('safe_test terminal missing, incomplete or bound to another command')
+
+            planned = sum(wanted.values())
+            if final is not None:
+                raw_selection = final.get('selected_nodeids')
+                if isinstance(raw_selection, list) and all(isinstance(item, str) and item for item in raw_selection):
+                    selected = raw_selection
+                else:
+                    gaps.append('invalid final selected_nodeids')
+                if isinstance(final.get('reports'), list):
+                    for line_no, row in enumerate(final['reports'], 1):
+                        if isinstance(row, dict) and reports(row):
+                            final_cases[row['nodeid']].append((line_no, row))
+                        else:
+                            gaps.append(f'invalid final report #{line_no}')
+                else:
+                    gaps.append('final phase reports absent')
+                if (not selected or len(set(selected)) != len(selected) or type(final.get('tests_collected')) is not int
+                        or final['tests_collected'] != len(selected) or set(selected) != set(final_cases)):
+                    gaps.append('final selection, count and reported cases do not agree')
+                for key in ('collection_failures', 'collection_skips'):
+                    rows = final.get(key)
+                    if not isinstance(rows, list):
+                        gaps.append(f'{key}: evidence absent')
+                    elif rows:
+                        if key == 'collection_failures':
+                            collection.extend(rows)
+                        else:
+                            gaps.append(f'collection skips: {len(rows)}')
+            if collection:
+                scoped_files = {pattern.split('::', 1)[0] for pattern in wanted}
+                files = sorted({row.get('nodeid', '').split('::', 1)[0] for row in collection if isinstance(row, dict)
+                                and node(row) and row['nodeid'].split('::', 1)[0] in scoped_files})
+                red.append('pytest recorded a collection error' + (': ' + ', '.join(files) if files else ' (location omitted)'))
+                gaps.append('collection error also prevents complete execution evidence')
+
+            # Verify the reported location against the exact Git file (or the byte-identical probe),
+            # never publishing report.longrepr, source text or arbitrary runner paths.
+            sites = defaultdict(list)
+            try:
+                if (proof / 'locations.jsonl').is_file():
+                    for line in (proof / 'locations.jsonl').read_text(encoding='utf-8').splitlines():
+                        row = json.loads(line)
+                        if row['session'] != session or not node(row) or row['phase'] not in phases:
+                            raise ValueError
+                        sites[(row['nodeid'], row['phase'], row['kind'])].append((row['file'], row['line']))
+            except (AttributeError, KeyError, OSError, TypeError, ValueError):
+                gaps.append('source-location journal unreadable or not from this session')
+
+            @lru_cache(maxsize=None)
+            def source(relative):
+                if relative not in tracked and relative != witness:
+                    return None
+                try:
+                    exact = (tmp / 'qual-witness.py').read_bytes() if relative == witness else git('show', f'{commit}:{relative}')
+                    exact = exact.replace(b'\r\n', b'\n')
+                    if (repo / relative).read_bytes().replace(b'\r\n', b'\n') == exact:
+                        return exact
+                except (OSError, subprocess.SubprocessError):
+                    pass
+                return None
+
+            def location(name, row):
+                entries = sites.get((name, row['phase'], row.get('error_type')), [])
+                if len(entries) == 1:
+                    relative, line = entries[0]
+                    if isinstance(relative, str) and type(line) is int and line > 0 and re.fullmatch(r'[A-Za-z0-9_./-]+\.py', relative):
+                        exact = source(relative)
+                        if exact is not None and line <= len(exact.splitlines()):
+                            return dict(source=relative, line=line, source_verified=True)
+                return {'source': 'unavailable'}
+
+            @lru_cache(maxsize=None)
+            def declarations(file):
+                def descend(body, prefix=''):
+                    for item in body:
+                        if isinstance(item, ast.ClassDef):
+                            yield from descend(item.body, prefix + item.name + '::')
+                        elif isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            yield prefix + item.name
+                try:
+                    return set(descend(ast.parse(source(file)).body))
+                except (SyntaxError, TypeError, ValueError):
+                    return set()
+
+            public, seen = {}, Counter()
+            all_nodes = set(selected) | set(journal) | set(final_cases) | set(timeline)
+            for name in sorted(all_nodes):
+                matches = [spec for spec in wanted if covers(spec, name)]
+                if len(matches) != 1:
+                    label = 'unexpected case'  # never print a raw unmatched ID
+                    gaps.append('observed a case outside the unambiguous authored selection')
+                else:
+                    spec = matches[0]
+                    # In a whole-file selection disclose a verified declaration, not arbitrary pytest parameter values.
+                    if '::' not in spec:
+                        declared = name.partition('::')[2].split('[', 1)[0]
+                        label = f'{spec}::{declared}' if declared in declarations(spec) else spec
+                    else:
+                        label = spec if name == spec else spec.split('[', 1)[0]
+                    seen[spec] += 1
+                ordinal = 1
+                while f'{label} #{ordinal}' in public:
+                    ordinal += 1
+                label = f'{label} #{ordinal}'
+                live, last = journal[name], final_cases[name]
+                live_sig, last_sig = [signature(row) for _, row in live], [signature(row) for _, row in last]
+                if final is not None and live_sig != last_sig:
+                    gaps.append(f'{label}: incremental and final phase rows differ')
+                events = timeline[name]
+                complete = events == ['start'] + ['report'] * len(live) + ['finish'] and tuple(
+                    row['phase'] for _, row in live if not row['is_subtest']) == phases
+                if not complete:
+                    gaps.append(f'{label}: missing/duplicate/out-of-order start, setup, call, teardown or finish')
+                projected = []
+                pending = Counter(live_sig)
+                for origin, entries in (('journal', live), ('final', last)):
+                    for number, row in entries:
+                        sig = signature(row)
+                        if origin == 'final' and pending[sig]:
+                            pending[sig] -= 1
+                            continue
+                        status = row['outcome']
+                        if row.get('wasxfail') is not None:
+                            status = {'passed': 'xpass', 'skipped': 'xfail'}.get(status, status)
+                        facts = dict(phase=row['phase'], raw_outcome=row['outcome'], outcome=status,
+                                     subtest=row['is_subtest'], origin=origin, row=number)
+                        if status == 'failed':
+                            facts.update(error_type=kind(row), **location(name, row))
+                            where = f" at {facts['source']}:{facts['line']}" if facts.get('source_verified') else ' (source unverified)'
+                            red.append(f"{label}: {row['phase']} {facts['error_type']}{where}")
+                            if not facts.get('source_verified'):
+                                gaps.append(f'{label}: failed phase recorded without a verified source coordinate')
+                        elif status != 'passed':
+                            gaps.append(f'{label}: {status} at {row["phase"]}')
+                        projected.append(facts)
+                public[label] = dict(events=events, complete=complete, phases=projected)
+
+            for spec, count in wanted.items():
+                if seen[spec] != count:
+                    gaps.append(f'{spec}: selected/observed {seen[spec]}; expected {count}')
+            exit_code = final['session_exit_code'] if final is not None else None
+            if (rc, exit_code) != ((1, 1) if red else (0, 0)):
+                gaps.append(f'producer or phase outcome does not reconcile: safe_test={rc}, pytest={exit_code}')
+
+            suite = {}
+            if lane.startswith('witness-'):
+                for variant in ('phantom', 'real-edit'):
+                    try:
+                        keys = ('raw_crlf', 'git_reports_path', 'capture_ready', 'tracked', 'patch_tracks', 'lf_patch',
+                                'unchanged_after_capture', 'copy_exists', 'patch_survived', 'lf_recoverable', 'real_edit_recoverable')
+                        data = read_json(proof / f'witness-{variant}.json')
+                        if (not session or data['session'] != session or data['kind'] != variant
+                                or not re.fullmatch(r'git version [0-9][A-Za-z0-9. -]{1,48}', data['git_version'])
+                                or any(type(data[k]) is not bool for k in keys) or type(data['removed']) is not int
+                                or data['removed'] not in (0, 1)):
+                            raise ValueError
+                        suite[variant] = {k: data[k] for k in (*keys, 'removed', 'git_version')}
+                    except (AttributeError, KeyError, OSError, TypeError, ValueError):
+                        gaps.append(f'{variant}: no witness observation for this session')
+
+            if lane.startswith('windows-delete-'):
+                for variant in ('locked', 'unlocked'):
+                    try:
+                        data = read_json(proof / f'win-{variant}.json')
+                        flags = ('success', 'refusal', 'held_bytes', 'neighbor_index_unchanged', 'neighbor_staged',
+                                 'warns_no_reapply', 'verdict_bound', 'archive_readback', 'copy_present')
+                        fields = ('sharing_error', 'git_version', 'patch_sha256', 'git_apply_exit', 'calls', 'forward',
+                                  'victim', 'victim_index', 'neighbor', 'verdict', 'verdict_applied')
+                        states = ('original', 'absent', 'delivered', 'other')
+                        calls = data['calls']
+                        if (not session or data['session'] != session or data['kind'] != variant
+                                or data['sharing_error'] not in ((32, 33) if variant == 'locked' else (None,))
+                                or not re.fullmatch(r'git version [0-9][A-Za-z0-9. -]{1,48}', data['git_version'])
+                                or not re.fullmatch(r'[0-9a-f]{64}', data['patch_sha256'])
+                                or type(data['git_apply_exit']) is not int or not isinstance(calls, list)
+                                or calls[:3] != [['numstat', 0], ['reverse-numstat', 0], ['apply', data['git_apply_exit']]]
+                                or any(not isinstance(call, list) or len(call) != 2 or type(call[1]) is not int for call in calls)
+                                or any(op not in ('reverse-check', 'rollback') for op, _ in calls[3:])
+                                or not isinstance(data['forward'], list) or len(data['forward']) != 2
+                                or any(field not in states for field in data['forward'])
+                                or any(data[k] not in states for k in ('victim', 'victim_index', 'neighbor'))
+                                or data['verdict'] not in (None, 'applied', 'conflict', 'partially_applied', 'apply_unknown')
+                                or not (data['verdict_applied'] is None or type(data['verdict_applied']) is bool)
+                                or any(type(data[k]) is not bool for k in flags)):
+                            raise ValueError
+                        suite[variant] = {k: data[k] for k in (*flags, *fields)}
+                    except (AttributeError, KeyError, OSError, TypeError, ValueError):
+                        gaps.append(f'{variant}: no native Windows delete observation for this session')
+
+            witness_sha = None
+            if lane.startswith(('witness-', 'windows-delete-')):
+                try:
+                    payload = (tmp / 'qual-witness.py').read_bytes()
+                    if (repo / witness).read_bytes() != payload:
+                        raise ValueError
+                    witness_sha = hashlib.sha256(payload).hexdigest()
+                except (OSError, ValueError):
+                    gaps.append('the checkout did not retain the exact shared witness source')
+            status = 'RED + INCOMPLETE' if red and gaps else 'RED' if red else 'INCOMPLETE' if gaps else 'PASS'
+            out = dict(status=status, os=runner_os, tested_commit=commit, github=expected, pytest_session=session,
+                       safe_test_exit=rc, pytest_exit=exit_code, expected_cases=planned, selected_cases=len(selected),
+                       cases=public, red=red, gaps=gaps, git_witness=suite)
+            if lane.startswith(('witness-', 'windows-delete-')):
+                out['witness_sha256'] = witness_sha
+            (tmp / 'qual-reports' / f'{lane}.json').write_text(json.dumps(out, indent=2) + '\n', encoding='utf-8')
+            # JSON carries each witnessed phase. Summary is bounded; no raw test or wrapper output crosses.
+            text = '\n'.join([f'{lane}: {status}; {len(selected)}/{planned} selected; safe_test={rc}; pytest={exit_code}', *red, *gaps][:45])
+            print(text)
+            with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a', encoding='utf-8') as summary:
+                summary.write(f'```text\n{text}\n```\n')
+            sys.exit(bool(red or gaps))
+        run: |
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$RUNNER_OS" == "$EXPECTED_OS" && "$RUNNER_ARCH" == X64 ]]
+          for oid in "$EXPECTED_TREE" "$SIZE_BASE"; do
+            [[ "$oid" =~ ^[0-9a-f]{40}$ && "$oid" != 0000000000000000000000000000000000000000 ]]
+          done
+          [[ "$GITHUB_REF" =~ ^refs/heads/qualification/git-capture-[A-Za-z0-9._-]+$ ]]
+          read -r head tested extra <<< "$(git rev-list --parents -n1 HEAD)"
+          [[ "$head" == "$GITHUB_SHA" && -n "$tested" && -z "$extra" ]]
+          [[ "$(git diff --no-renames --name-status "$tested" "$head")" == "$(printf 'A\t%s' "$QUAL_PATH")" ]]
+          [[ "$(git rev-parse "$tested^{tree}")" == "$EXPECTED_TREE" && "$tested" != "$SIZE_BASE" ]]
+          [[ "$(git cat-file -t "$SIZE_BASE")" == commit ]]
+          # A moving ancestor is not a before/after control for this contribution.
+          [[ "$(git rev-parse "$tested^1")" == "$SIZE_BASE" ]]
+          git checkout --quiet --detach "$tested"
+          [[ "$(git rev-parse HEAD)" == "$tested" && ! -e "$QUAL_PATH" && -z "$(git status --porcelain --untracked-files=all)" ]]
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            tmp="$(cygpath -am "$RUNNER_TEMP")"
+            printf '%s\n' "TEMP=$tmp" "TMP=$tmp" >> "$GITHUB_ENV"
+          else
+            tmp="$RUNNER_TEMP"
+          fi
+          printf '%s\n' "QUAL_TMP=$tmp" "TESTED=$tested" "OUROBOROS_DATA_DIR=$tmp/qual-empty-owner" >> "$GITHUB_ENV"
+          mkdir "$tmp/qual-reports" "$tmp/qual-private" "$tmp/qual-empty-owner"
+          printf '%s\n' "$RUN_CASES" > "$tmp/qual-run.sh"
+          printf '%s\n' "$PYTEST_ENTRY" > "$tmp/qual-entry.py"
+          printf '%s\n' "$CHECK_REPORT" > "$tmp/qual-check.py"
+          printf '%s\n' "$EOL_WITNESS" > "$tmp/qual-witness.py"
+          printf '%s\n' "pushed=$head" "tested=$tested" "tree=$EXPECTED_TREE" "size_base=$SIZE_BASE" \
+            "run=$GITHUB_RUN_ID attempt=$GITHUB_RUN_ATTEMPT" "$RUNNER_OS $RUNNER_ARCH ${ImageOS:-} ${ImageVersion:-}" \
+            "$(git --version)" | tee "$tmp/qual-reports/subject.txt" >> "$GITHUB_STEP_SUMMARY"
+      - uses: ./.github/actions/setup-python-env
+        timeout-minutes: 20
+        with:
+          interpreter: ${{ matrix.interpreter }}
+          install-project: 'false'
+      - name: Prove the dependency venv, selected base interpreter and store mode
+        id: ready
+        timeout-minutes: 5
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            exe="$(cygpath -am "$GITHUB_WORKSPACE/.venv/Scripts/python.exe")"
+          else
+            exe="$GITHUB_WORKSPACE/.venv/bin/python"
+          fi
+          [[ -x "$exe" && -z "$(git status --porcelain --untracked-files=all)" ]]
+          "$exe" -I - <<'PY'
+          from importlib.metadata import version
+          from pathlib import Path
+          import os, platform, sqlite3, sys, tempfile
+          import pytest, pytest_timeout
+
+          venv = (Path.cwd() / '.venv').resolve()
+          expected = os.environ['EXPECTED_JOURNAL']
+          base = Path(sys._base_executable).resolve()
+          selected = os.environ.get('OUROBOROS_CI_INTERPRETER') if expected == 'WAL' else os.environ.get('pythonLocation')
+          correct_base = bool(selected) and (base == Path(selected).resolve() if expected == 'WAL' else
+                         base.parent == Path(selected).resolve() and sys.version_info[:2] == (3, 10))
+          if (Path(sys.prefix).resolve() != venv or sys.prefix == sys.base_prefix or not correct_base or
+              not all(Path(mod.__file__).resolve().is_relative_to(venv) for mod in (pytest, pytest_timeout))):
+              sys.exit('INCOMPLETE: checkout dependency venv or selected base interpreter not established')
+          sys.path.insert(0, str(Path.cwd()))
+          from ouroboros import store
+          with tempfile.TemporaryDirectory(dir=os.environ['QUAL_TMP']) as scratch:
+              db = Path(scratch) / 'probe.sqlite'
+              db.touch()
+              mode = store._journal_mode(db, store.TIER_ENFORCED)
+          text = (f'{platform.system()} {platform.release()}; Python {platform.python_version()}; '
+                  f'SQLite {sqlite3.sqlite_version}; pytest {pytest.__version__}; pytest-timeout {version("pytest-timeout")}\n'
+                  f'Checkout venv and base verified; store policy {mode} (expected {expected})\n')
+          with (Path(os.environ['QUAL_TMP']) / 'qual-reports/subject.txt').open('a', encoding='utf-8') as report:
+              report.write(text)
+          print(text, end='')
+          if mode != expected:
+              sys.exit('INCOMPLETE: this interpreter does not expose the required store mode')
+          PY
+          printf '%s\n' "QUAL_PY=$exe" >> "$GITHUB_ENV"
+      - name: Before and after the same real CRLF fixture, same interpreter and same Git
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        timeout-minutes: 19
+        run: |
+          set -f
+          probe=tests/test_qual_git_eol_witness.py
+          if git cat-file -e "$TESTED:$probe" 2>/dev/null || git cat-file -e "$SIZE_BASE:$probe" 2>/dev/null; then
+            echo 'INCOMPLETE: reserved synthetic probe path is already tracked'; exit 1
+          fi
+          [[ ! -e "$probe" ]]
+          cp "$QUAL_TMP/qual-witness.py" "$probe"
+          out=0
+          bash "$QUAL_TMP/qual-run.sh" witness-after "$TESTED" 240 90 $WITNESS || out=1
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            bash "$QUAL_TMP/qual-run.sh" windows-delete-after "$TESTED" 180 80 $WINDOWS_WITNESS || out=1
+          fi
+          rm -- "$probe"
+          [[ -z "$(git status --porcelain --untracked-files=all)" ]]
+          if git diff --quiet "$SIZE_BASE" "$TESTED" -- pyproject.toml uv.lock requirements-runtime.lock \
+              .github/actions/setup-python-env scripts/safe_test.py ouroboros/test_environment.py \
+              ouroboros/safe_test_supervisor.py tests/conftest.py tests/ci_evidence.py tests/ci_verdicts.py; then
+            base="$QUAL_TMP/qual-base"
+            git worktree add --detach --quiet "$base" "$SIZE_BASE" > "$QUAL_TMP/qual-private/base-checkout.log" 2>&1
+            [[ ! -e "$base/$probe" ]]
+            cp "$QUAL_TMP/qual-witness.py" "$base/$probe"
+            (cd "$base" && bash "$QUAL_TMP/qual-run.sh" witness-before "$SIZE_BASE" 240 90 $WITNESS) || out=1
+            if [[ "$RUNNER_OS" == Windows ]]; then
+              (cd "$base" && bash "$QUAL_TMP/qual-run.sh" windows-delete-before "$SIZE_BASE" 180 80 $WINDOWS_WITNESS) || out=1
+            fi
+            # The isolated runner owns this one temporary worktree; teardown is the runner's.
+          else
+            echo 'INCOMPLETE before comparison: lock/config differ at the base; no claim from a reused venv.'
+            out=1
+          fi
+          "$QUAL_PY" -I -S - <<'PY' || out=1
+          import hashlib, json, os, sys
+          from pathlib import Path
+
+          reports = Path(os.environ['QUAL_TMP']) / 'qual-reports'
+          script_sha = hashlib.sha256((reports.parent / 'qual-witness.py').read_bytes()).hexdigest()
+          identity = {key.lower(): os.environ['GITHUB_' + key] for key in ('SHA', 'RUN_ID', 'RUN_ATTEMPT')}
+
+          def read_pair(stem):
+              pair = [json.loads((reports / f'{stem}-{side}.json').read_text(encoding='utf-8'))
+                      for side in ('before', 'after')]
+              if ([row['tested_commit'] for row in pair] != [os.environ['SIZE_BASE'], os.environ['TESTED']]
+                      or any(row['status'] != 'PASS' or row['os'] != os.environ['RUNNER_OS']
+                             or row['expected_cases'] != 2 or row['selected_cases'] != 2
+                             or row['github'] != identity or row['witness_sha256'] != script_sha for row in pair)
+                      or pair[0]['pytest_session'] == pair[1]['pytest_session']):
+                  raise ValueError
+              return {side: row['git_witness'] for side, row in zip(('before', 'after'), pair)}
+
+          notes = []
+          before, after = {}, {}
+          try:
+              eol = read_pair('witness')
+              before, after = eol['before'], eol['after']
+              if len({case['git_version'] for side in (before, after) for case in side.values()}) != 1:
+                  notes.append('the probes did not report one common Git version')
+          except (KeyError, OSError, TypeError, ValueError):
+              notes.append('the two bound observations are not both available')
+          if not notes:
+              if not before['phantom']['tracked']:
+                  notes.append('no phantom counted on the base; the comparative effect is not established')
+              if after['phantom']['tracked'] or after['phantom']['patch_tracks']:
+                  notes.append('candidate still captures the phantom')
+              if any(after[k]['removed'] != 1 or after[k]['copy_exists'] for k in ('phantom', 'real-edit')):
+                  notes.append('candidate did not release both synthetic copies')
+              elif not all(after[k]['lf_recoverable'] for k in ('phantom', 'real-edit')) or not after['real-edit']['real_edit_recoverable']:
+                  notes.append('candidate released a copy without a byte-exact readback of its useful change')
+          failure = any(note.startswith('candidate ') for note in notes)
+          status = 'RED' if failure else 'INCOMPLETE' if notes else 'PASS'
+          result = dict(status=status, before=before, after=after, notes=notes)
+          (reports / 'comparison.json').write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
+          text = f'CRLF pair: {status}; capture and retirement are separate observations. ' + '; '.join(notes)
+          print(text)
+          with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a', encoding='utf-8') as stream:
+              stream.write(text + '\n')
+          if os.environ['RUNNER_OS'] == 'Windows':
+              win_notes, win_status, candidate_status, facts = [], 'INCOMPLETE', 'INCOMPLETE', {}
+              base_false_success, same_forward = None, None
+              try:
+                  facts = read_pair('windows-delete')
+                  four = [row[k] for row in facts.values() for k in ('locked', 'unlocked')]
+                  if (len({row['git_version'] for row in four}) != 1 or len({row['patch_sha256'] for row in four}) != 1
+                          or not all(row['archive_readback'] and row['verdict_bound'] for row in four)):
+                      raise ValueError
+                  old, new = (facts[side]['locked'] for side in ('before', 'after'))
+                  base_false_success = (old['success'] and old['verdict'] == 'applied' and old['verdict_applied'] is True
+                                        and old['git_apply_exit'] == 0 and old['victim'] == 'original')
+                  same_forward = (old['git_apply_exit'], old['forward']) == (new['git_apply_exit'], new['forward'])
+                  partial = new['neighbor'] == 'delivered'
+                  if new['success'] or new['verdict'] == 'applied':
+                      win_notes.append('candidate claimed delivery while the file stayed held')
+                      candidate_status = 'RED'
+                  elif (not new['refusal'] or new['verdict'] != ('apply_unknown' if partial else 'conflict')
+                        or new['verdict_applied'] is not False or (partial and not new['warns_no_reapply'])
+                        or new['victim_index'] != 'original' or not new['neighbor_index_unchanged']
+                        or new['neighbor'] != new['forward'][1]
+                        or not new['copy_present'] or any(op == 'rollback' for op, _ in new['calls'])
+                        or new['neighbor'] not in ('original', 'delivered')):
+                      win_notes.append('candidate did not preserve the index or classify the observed effect and warn before reapply')
+                      candidate_status = 'RED'
+                  else:
+                      candidate_status = 'PASS'
+                  if not base_false_success:
+                      win_notes.append('base did not reproduce the false success; no comparative pass')
+                  if not same_forward:
+                      win_notes.append('Git did not leave the same immediate effect on the two trees')
+                  win_status = ('RED' if candidate_status == 'RED' else 'PASS'
+                                if candidate_status == 'PASS' and base_false_success and same_forward else 'INCOMPLETE')
+              except (KeyError, OSError, TypeError, ValueError):
+                  win_notes.append('two bound Windows pairs, one Git/patch identity, verdicts and archived bytes are required; see producer reports')
+              (reports / 'windows-delete-comparison.json').write_text(json.dumps(
+                  dict(status=win_status, candidate=candidate_status, base_false_success=base_false_success,
+                       same_forward=same_forward, facts=facts, notes=win_notes), indent=2) + '\n', encoding='utf-8')
+              line = f'Windows delete sharing: pair={win_status}, candidate={candidate_status}. ' + '; '.join(win_notes)
+              print(line)
+              with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a', encoding='utf-8') as stream:
+                  stream.write(line + '\n')
+              sys.exit(bool(notes) or win_status != 'PASS')
+          sys.exit(bool(notes))
+          PY
+          exit "$out"
+      - name: Capture producers, LF control and actual fixture retirement
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        timeout-minutes: 9
+        run: |
+          set -f
+          bash "$QUAL_TMP/qual-run.sh" capture "$TESTED" 420 120 $CAPTURE
+      - name: Native Git apply, index conflict, flags and plain commit
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        timeout-minutes: 12
+        run: |
+          set -f
+          bash "$QUAL_TMP/qual-run.sh" native "$TESTED" 540 120 $NATIVE
+      - name: Delegated Git apply, recovered receipt, nested and legacy file results
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        timeout-minutes: 12
+        run: |
+          set -f
+          bash "$QUAL_TMP/qual-run.sh" delegated "$TESTED" 540 120 $DELEGATED
+      - name: Shared acceptance, Continue, tool descriptions and nearby index consumer
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        timeout-minutes: 8
+        run: |
+          set -f
+          bash "$QUAL_TMP/qual-run.sh" contract "$TESTED" 330 120 $CONTRACT
+      - name: Linux lint of the exact changed Python files
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.ready.outcome == 'success' }}
+        timeout-minutes: 5
+        run: |
+          "$QUAL_PY" -I - <<'PY'
+          import json, os, re, subprocess, sys
+          from pathlib import Path
+
+          names = subprocess.check_output(['git', '--no-optional-locks', 'diff', '--diff-filter=ACMR', '--name-only', '-z',
+                                           os.environ['SIZE_BASE'], os.environ['TESTED'], '--', '*.py']).decode().split('\0')[:-1]
+          if not names or len(names) > 80 or any(not re.fullmatch(r'(?:ouroboros|tests)/[A-Za-z0-9_./-]+\.py', p) for p in names):
+              sys.exit('INCOMPLETE: the Python diff exceeded this lint scope; check the base and list')
+          run = subprocess.run([sys.executable, '-m', 'ruff', 'check', '--no-cache', '--select', 'F',
+                                '--output-format=json', '--', *names], capture_output=True)
+          try:
+              rows = json.loads(run.stdout)
+              assert isinstance(rows, list)
+              safe = []
+              for row in rows:
+                  file = Path(row['filename']).resolve().relative_to(Path.cwd()).as_posix()
+                  line, code = row['location']['row'], row['code']
+                  assert file in names and type(line) is int and line > 0 and re.fullmatch(r'F[0-9]+', code)
+                  safe.append(dict(file=file, line=line, code=code))
+              status = 'PASS' if (run.returncode, bool(rows)) == (0, False) else 'RED' if safe else 'INCOMPLETE'
+          except (AssertionError, AttributeError, KeyError, OSError, TypeError, ValueError):
+              status, safe = 'INCOMPLETE', []
+          (Path(os.environ['QUAL_TMP']) / 'qual-reports/lint.json').write_text(json.dumps(
+              dict(status=status, files=len(names), exit=run.returncode, findings=safe), indent=2), encoding='utf-8')
+          print(f'Ruff F: {status}; {len(names)} files, {len(safe)} safe findings')
+          sys.exit(status != 'PASS')
+          PY
+      - name: Linux domain, inventories, maps, tool schemas and literal POSIX names
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.ready.outcome == 'success' }}
+        timeout-minutes: 18
+        run: |
+          set -f
+          bash "$QUAL_TMP/qual-run.sh" structure "$TESTED" 840 300 $STRUCTURE
+      - name: Linux exact-base size and book budgets
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.ready.outcome == 'success' }}
+        timeout-minutes: 18
+        run: |
+          set -f
+          bash "$QUAL_TMP/qual-run.sh" size "$TESTED" 840 300 $SIZE_WITNESSES
+      - name: Observe Windows native Git admission on the same synthetic projects
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.leg == 'windows-wal' }}
+        continue-on-error: true # separate observation, not a verdict on the existing qualification lanes
+        timeout-minutes: 10
+        run: |
+          raw="$QUAL_TMP/qual-private/admission"
+          probe="$QUAL_TMP/qual-admission.py"
+          mkdir "$raw"
+          cat > "$probe" <<'PY'
+          import hashlib, json, os, re, shutil, subprocess, sys, tempfile, traceback
+          from contextlib import contextmanager, nullcontext
+          from pathlib import Path
+          from time import perf_counter_ns
+          from types import SimpleNamespace
+          from unittest.mock import patch
+
+          COUNT, MAP = 5000, 'git_file_preimages'
+          CASES = ('lf', 'crlf', 'locked')
+          MARK = b'QUAL_NATIVE_ADMISSION '
+          OID = re.compile(r'[0-9a-f]{40}')
+          VALUES = ('files source_bytes sharing_error admit_ns through_binding_ns registry_writes '
+                    'registry_bytes_written map_entries map_null_entries map_json_bytes raw_hash_requested '
+                    'raw_hash_completed raw_hash_bytes sha256_reads sha256_read_bytes').split()
+          STATES = ('fixture_unverified', 'sharing_unverified', 'admission_refused', 'readback_unverified', 'observed')
+          SIDES = ('absent_map', 'omitted', 'null', 'recorded')
+
+          def git(root, *args, stdin=None, env=None):
+              return subprocess.run(['git', *args], cwd=root, input=stdin, env=env,
+                                    capture_output=True, check=True, timeout=65).stdout
+
+          def seed(src, kind):
+              src.mkdir()
+              git(src, 'init', '-q', '--template=', '--object-format=sha1', '-b', 'probe')
+              git(src, 'config', 'core.attributesFile', os.devnull)
+              git(src, 'config', 'core.autocrlf', 'true' if kind == 'crlf' else 'false')
+              git(src, 'config', 'core.safecrlf', 'false')
+              files, expected = {}, {}
+              for i in range(2 if kind == 'locked' else COUNT):
+                  name = f'd{i // 200:02}/f{i:04}.txt'
+                  lf = ''.join(f'{i:04d}:{j:02d} ' + 3 * '0123456789abcdef' + '\n' for j in range(64)).encode('ascii')
+                  data = lf.replace(b'\n', b'\r\n') if kind == 'crlf' else lf
+                  file = src / name
+                  file.parent.mkdir(exist_ok=True)
+                  file.write_bytes(data)
+                  # Neither normal staging nor the sharing control should depend on a racy index tick.
+                  os.utime(file, (946684800, 946684800))
+                  files[name] = data
+                  blob = hashlib.sha1(f'blob {len(lf)}\0'.encode('ascii') + lf).hexdigest()
+                  expected[f'100644 blob {blob}\t{name}'.encode('ascii')] = None
+              git(src, 'add', '--all')
+              date = '2001-01-01T00:00:00Z'
+              git(src, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                  '-c', 'commit.gpgsign=false', 'commit', '-qm', 'synthetic input',
+                  env={**os.environ, 'GIT_AUTHOR_DATE': date, 'GIT_COMMITTER_DATE': date})
+              assert set(git(src, 'ls-tree', '-r', '-z', 'HEAD').split(b'\0')[:-1]) == expected.keys()
+              assert not git(src, 'check-attr', '-z', '--all', '--stdin', stdin=''.join(n + '\0' for n in files).encode('ascii'))
+              git(src, '--no-optional-locks', 'diff-index', '--cached', '--quiet', 'HEAD', '--')
+              assert not git(src, 'diff-files', '--raw', '-z', '--')
+              return files, git(src, 'rev-parse', 'HEAD').decode('ascii').strip()
+
+          @contextmanager
+          def deny_read(victim, sibling, row):
+              import ctypes
+              from ctypes import wintypes
+              kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+              open_file = kernel.CreateFileW
+              open_file.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                    wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+              open_file.restype = wintypes.HANDLE
+              close = kernel.CloseHandle
+              close.argtypes, close.restype = [wintypes.HANDLE], wintypes.BOOL
+
+              def release(handle):
+                  if not close(handle):
+                      raise ctypes.WinError(ctypes.get_last_error())
+
+              bad = ctypes.c_void_p(-1).value
+              hold = open_file(str(victim), 0x80000000, 6, None, 3, 0x80, None)  # share write/delete, not reads
+              if hold in (None, bad):
+                  raise ctypes.WinError(ctypes.get_last_error())
+              try:
+                  probe = open_file(str(victim), 0x80000000, 7, None, 3, 0x80, None)
+                  if probe not in (None, bad):
+                      release(probe)
+                      raise AssertionError('second read unexpectedly allowed')
+                  error = ctypes.get_last_error()
+                  assert error == 32 and victim.stat().st_size and sibling.read_bytes()
+                  row['sharing_error'] = error
+                  yield
+              finally:
+                  release(hold)
+
+          def sample(root, kind, api, arm, expected_head=None):
+              trees, outputs, admit, read_binding = api
+              src, copies, data, system = (root / n for n in ('src', 'copies', 'data', 'system'))
+              row = dict.fromkeys(VALUES + ['fixture_id', 'fixture_head', 'victim', 'neighbor'])
+              row['state'] = 'fixture_unverified'
+              try:
+                  for folder in (data, system):
+                      folder.mkdir(parents=True)
+                  files, head = seed(src, kind)
+                  assert expected_head is None or head == expected_head
+                  names = list(files)
+                  nbytes = len(files[names[0]])  # identical size within each fixture
+                  fixture = hashlib.sha256(head.encode('ascii'))
+                  for name, content in files.items():
+                      fixture.update(name.encode('ascii') + b'\0' + content)
+                  row.update(files=len(files), source_bytes=sum(map(len, files.values())),
+                             fixture_id=fixture.hexdigest(), fixture_head=head)
+                  writes, requested, hashed, rereads = [], [], [], []
+                  put, run_git, file_side = trees._put_record, trees._git_env, outputs._side
+
+                  def record(item, *args, **kwargs):
+                      result = put(item, *args, **kwargs)
+                      writes.append(trees._record_file(item['path'], data).stat().st_size)
+                      return result
+
+                  def hash_batch(repo, *args, **kwargs):
+                      if args != ('hash-object', '--no-filters', '--stdin-paths'):
+                          return run_git(repo, *args, **kwargs)
+                      requested.append(kwargs['input_bytes'].count(b'\n'))
+                      result = run_git(repo, *args, **kwargs)
+                      if result.returncode == 0:
+                          hashed.append(len(result.stdout.splitlines()))
+                      return result
+
+                  def stream_side(path, **kwargs):
+                      result = file_side(path, **kwargs)
+                      if kwargs.get('sink') is not None and result is not None:
+                          rereads.append(result['size'])
+                      return result
+
+                  held = deny_read(src / names[0], src / names[1], row) if kind == 'locked' else nullcontext()
+                  row['state'] = 'sharing_unverified' if kind == 'locked' else 'admission_refused'
+                  with patch.dict(os.environ, OUROBOROS_DATA_DIR=str(data), OUROBOROS_SUBAGENT_WORKTREE_ROOT=str(copies)), held:
+                      row['state'] = 'admission_refused'
+                      with patch.object(trees, '_put_record', record), patch.object(trees, '_git_env', hash_batch), patch.object(outputs, '_side', stream_side):
+                          start = perf_counter_ns()
+                          constraint, folder, mode, detail = admit(
+                              SimpleNamespace(REPO_DIR=system, DRIVE_ROOT=data), tid='native-probe-child',
+                              requested_constraint={'mode': 'acting_subagent', 'surface': 'self_worktree'},
+                              workspace_root=str(src), workspace_mode='external', base_sha='', parent_task_id='native-probe-parent')
+                          row['admit_ns'] = perf_counter_ns() - start
+                          row.update(raw_hash_requested=sum(requested), raw_hash_completed=sum(hashed),
+                                     raw_hash_bytes=sum(hashed) * nbytes, sha256_reads=len(rereads),
+                                     sha256_read_bytes=sum(rereads), registry_writes=len(writes), registry_bytes_written=sum(writes))
+                          if detail:
+                              print(repr(detail), file=sys.stderr)
+                              return row
+                          row['state'] = 'readback_unverified'
+                          checkout = Path(folder).resolve(strict=True)
+                          assert mode == 'self_worktree' and folder == constraint['write_root']
+                          assert copies.resolve(strict=True) in checkout.parents
+                          binding = read_binding(folder, data_dir=data)
+                          row['through_binding_ns'] = perf_counter_ns() - start
+                  assert binding['source_index_clean'] is True and binding['source_is_system_repo'] is False
+                  assert Path(binding['source_root']).resolve() == src and binding['execution_root'] == folder
+                  assert binding['baseline_sha'] == binding['target_head'] == constraint['base_sha'] == head
+                  for worktree in (src, checkout):
+                      assert git(worktree, 'rev-parse', 'HEAD').strip() == head.encode('ascii')
+                      assert not git(worktree, '--no-optional-locks', 'status', '--porcelain=v1', '-z', '--untracked-files=all')
+                  assert all((src / n).read_bytes() == (checkout / n).read_bytes() == b for n, b in files.items())
+                  text = trees._record_file(checkout, data).read_bytes().decode('utf-8')
+                  persisted = json.loads(text)
+                  assert len(writes) >= 1 and writes[-1] == len(text.encode('utf-8'))
+                  fields = ('clean_dispatch', 'received_git_preimages', MAP)
+                  observed, map_bytes = None, 0
+                  if arm == 'before':
+                      # The legacy registry and binding lack these fields; absence is not an empty map or a dispatch flag.
+                      assert all(key not in persisted and key not in binding for key in fields)
+                  else:
+                      assert binding['clean_dispatch'] is True and persisted['clean_dispatch'] is True
+                      assert binding['received_git_preimages'] == persisted['received_git_preimages'] == {}
+                      observed = persisted[MAP]
+                      assert isinstance(observed, dict) and observed == binding[MAP] and observed.keys() <= files.keys()
+                      assert all(side is None or (side['kind'] == 'file' and side['size'] == len(files[n])
+                                 and side['sha256'] == hashlib.sha256(files[n]).hexdigest()) for n, side in observed.items())
+                      span = re.search(r'"git_file_preimages"\s*:\s*', text)
+                      assert span
+                      value, end = json.JSONDecoder().raw_decode(text, span.end())
+                      assert value == observed
+                      map_bytes = len(text[span.end():end].encode('utf-8'))
+                  row.update(state='observed', map_entries=len(observed) if observed is not None else 0,
+                             map_json_bytes=map_bytes,
+                             map_null_entries=sum(v is None for v in observed.values()) if observed is not None else 0)
+                  if kind == 'locked':
+                      def state(name):
+                          return ('absent_map' if observed is None else 'omitted' if name not in observed else
+                                  'null' if observed[name] is None else 'recorded')
+                      row.update(victim=state(names[0]), neighbor=state(names[1]))
+              except Exception:
+                  traceback.print_exc(file=sys.stderr)  # only runner-private streams
+              return row
+
+          def probe(arm, commit):
+              repo = Path.cwd().resolve()
+              gate = Path(os.environ['OUROBOROS_TEST_TEMP_ROOT']).resolve()
+              assert os.name == 'nt' and (gate / 'OUROBOROS_TEST_EVIDENCE.txt').is_file()
+              assert gate not in repo.parents and repo not in gate.parents and gate != repo
+              assert Path(os.environ['OUROBOROS_REPO_DIR']).resolve() == repo
+              assert all(gate in Path(os.environ[k]).resolve().parents for k in (
+                  'HOME', 'USERPROFILE', 'OUROBOROS_DATA_DIR', 'OUROBOROS_SETTINGS_PATH', 'OUROBOROS_SUBAGENT_WORKTREE_ROOT'))
+              assert arm in ('before', 'after')
+              assert OID.fullmatch(commit) and git(repo, 'rev-parse', 'HEAD').strip() == commit.encode('ascii')
+              os.environ.update(GIT_ALLOW_PROTOCOL='', GIT_NO_LAZY_FETCH='1', GIT_ATTR_NOSYSTEM='1',
+                                OUROBOROS_RUNTIME_MODE='advanced', OUROBOROS_ALLOW_MUTATIVE_SUBAGENTS='')
+              os.environ.pop('OUROBOROS_BOOT_RUNTIME_MODE', None)
+              sys.path.insert(0, str(repo))
+              from ouroboros import subagent_worktrees, workspace_file_outputs
+              from ouroboros.test_environment import declare_scratch
+              from ouroboros.workspace_copies import admitted_copy_metadata
+              from supervisor.events_subagent_admission import _resolve_subagent_constraint
+
+              root = Path(tempfile.mkdtemp(prefix='git-admission-', dir=gate)).resolve()
+              declare_scratch(root, 'process-temp', owner='synthetic native admission')
+              api = subagent_worktrees, workspace_file_outputs, _resolve_subagent_constraint, admitted_copy_metadata
+              order = CASES if arm == 'before' else ('crlf', 'lf', 'locked')
+              cases = {}
+              fixture_head = None
+              for kind in order:
+                  cases[kind] = sample(root / kind, kind, api, arm, fixture_head if kind != 'locked' else None)
+                  if kind != 'locked' and cases[kind]['fixture_head'] is not None:
+                      fixture_head = cases[kind]['fixture_head']
+              result = dict(arm=arm, commit=commit, cases=cases,
+                            git=hashlib.sha256(os.fsencode(Path(shutil.which('git')).resolve()) + b'\0' +
+                                               git(repo, '--version')).hexdigest(),
+                            probe=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
+              sys.stdout.buffer.write(MARK + json.dumps(result, separators=(',', ':')).encode('ascii') + b'\n')
+
+          def report(script, raw, exits):
+              tmp = script.parent
+              commits = dict(before=os.environ['SIZE_BASE'], after=os.environ['TESTED'])
+              tree = os.environ['EXPECTED_TREE']
+              sha = os.environ['GITHUB_SHA']
+              run, attempt = int(os.environ['GITHUB_RUN_ID']), int(os.environ['GITHUB_RUN_ATTEMPT'])
+              assert all(OID.fullmatch(v) for v in (*commits.values(), tree, sha)) and run > 0 and attempt == 1
+              assert os.name == 'nt' and os.environ['RUNNER_OS'] == 'Windows' and os.environ['RUNNER_ARCH'] == 'X64'
+              script_sha = hashlib.sha256(script.read_bytes()).hexdigest()
+              sides, private = {}, {}
+              for arm, code in zip(('before', 'after'), exits):
+                  sides[arm] = dict(safe_test_exit=None if code == '-' else int(code), receipt_bound=False, cases={})
+                  try:
+                      [terminal] = (raw / arm).glob('run-*/result.json')
+                      receipt = json.loads(terminal.read_bytes())
+                      cmd = receipt['command']
+                      assert code == '0' and type(receipt['returncode']) is int and receipt['returncode'] == 0
+                      assert receipt['execution'] == 'executed' and isinstance(receipt['cleanup'], dict)
+                      assert not any(receipt[k] for k in ('stopped', 'launch_error', 'containment_error',
+                                                         'evidence_error', 'evidence_fallback', 'source_gap'))
+                      assert len(cmd) == 7 and Path(cmd[0]).resolve() == Path(os.environ['QUAL_PY']).resolve()
+                      assert cmd[1:3] == ['-I', '-B'] and Path(cmd[3]).resolve() == script
+                      assert cmd[4:] == ['sample', arm, commits[arm]]
+                      # The supervisor has a terminal receipt; FileOutput owns a separate command directory.
+                      [command_result] = terminal.parent.glob('command-*/result.json')
+                      result = json.loads(command_result.read_bytes())
+                      assert result['command'] == cmd and type(result['returncode']) is int and result['returncode'] == 0
+                      assert not any(result[k] for k in ('stopped', 'launch_error', 'containment_error', 'evidence_errors'))
+                      with command_result.with_name('stdout.bin').open('rb') as stream:
+                          body = stream.read(16385)
+                      assert len(body) <= 16384
+                      [line] = [line[len(MARK):] for line in body.splitlines() if line.startswith(MARK)]
+                      src = json.loads(line)
+                      assert (src['arm'], src['commit'], src['probe']) == (arm, commits[arm], script_sha)
+                      assert re.fullmatch(r'[0-9a-f]{64}', src['git']) and set(src['cases']) == set(CASES)
+                      safe = {}
+                      for kind, row in src['cases'].items():
+                          assert row['state'] in STATES and all(row[k] in (*SIDES, None) for k in ('victim', 'neighbor'))
+                          assert all(row[k] is None or type(row[k]) is int and 0 <= row[k] < 2**63 for k in VALUES)
+                          assert row['sharing_error'] in (None, 32) and row['files'] in (None, 2 if kind == 'locked' else COUNT)
+                          assert row['fixture_id'] is None or re.fullmatch(r'[0-9a-f]{64}', row['fixture_id'])
+                          if row['state'] == 'observed':
+                              assert row['fixture_id'] and row['files'] and row['through_binding_ns'] >= row['admit_ns'] > 0
+                              assert row['map_entries'] >= row['map_null_entries'] >= 0 and row['registry_writes'] > 0
+                              assert kind != 'locked' or row['sharing_error'] == 32 and row['victim'] and row['neighbor']
+                          safe[kind] = {k: row[k] for k in (*VALUES, 'state', 'victim', 'neighbor')}
+                      sides[arm].update(receipt_bound=True, cases=safe)
+                      private[arm] = src
+                  except (AssertionError, KeyError, OSError, TypeError, ValueError):
+                      pass  # unbound evidence stays unavailable, and raw stdout/stderr never cross
+              paired = dict.fromkeys(CASES)
+              same_git = None
+              if len(private) == 2:
+                  a, b = private['before'], private['after']
+                  same_git = a['git'] == b['git']
+                  for kind in CASES:
+                      left, right = a['cases'][kind], b['cases'][kind]
+                      if left['fixture_id'] and right['fixture_id']:
+                          paired[kind] = all(left[k] == right[k] for k in ('fixture_id', 'files', 'source_bytes'))
+              n = sum(case['state'] == 'observed' for arm in sides.values() for case in arm['cases'].values())
+              status = ('MEASURED' if n == 6 and same_git and all(paired.values()) else 'PARTIAL' if n else 'INCOMPLETE')
+              public = dict(format=1, status=status, tested_commit=commits['after'], base_commit=commits['before'],
+                            tested_tree=tree, github=dict(sha=sha, run_id=run, run_attempt=attempt),
+                            probe_sha256=script_sha, same_git=same_git, same_fixture=paired, arms=sides)
+              (tmp / 'qual-reports/native-admission-comparison.json').write_text(json.dumps(public, indent=2) + '\n', encoding='utf-8')
+              line = f'Windows native Git admission: {status} ({n}/6 observations; see aggregate JSON, no timing verdict)'
+              print(line)
+              with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a', encoding='utf-8') as out:
+                  out.write(line + '\n')
+
+          if sys.argv[1] == 'sample':
+              probe(*sys.argv[2:])
+          else:
+              assert sys.argv[1] == 'report'
+              report(Path(__file__).resolve(), Path(sys.argv[2]), sys.argv[3:])
+          PY
+          base="$QUAL_TMP/qual-base" # reused from the comparative step
+          observe() (
+            local root head status witness=tests/test_qual_git_eol_witness.py
+            root="$(cygpath -au "$2")" && cd -P -- "$root" || exit 2
+            head="$(git --no-optional-locks rev-parse --verify HEAD)" || exit 2
+            [[ "$head" == "$3" ]] || exit 2
+            status="$(git --no-optional-locks status --porcelain=v1 --untracked-files=all --ignore-submodules=none)" || exit 2
+            if [[ -n "$status" ]]; then
+              # The sole allowed untracked file is the byte-identical fixture left by the preceding comparison.
+              [[ "$1" == before && "${status%$'\r'}" == "?? $witness" && -f "$witness" && ! -L "$witness" ]] \
+                && cmp -s -- "$witness" "$QUAL_TMP/qual-witness.py" || exit 2
+            fi
+            "$QUAL_PY" -I -S scripts/safe_test.py --timeout 215 --evidence-dir "$raw/$1" \
+              -- "$QUAL_PY" -I -B "$probe" sample "$1" "$3"
+          )
+          before=- after=0
+          if [[ -d "$base" ]]; then
+            before=0
+            observe before "$base" "$SIZE_BASE" > "$raw/before.log" 2>&1 || before=$?
+          fi
+          observe after "$GITHUB_WORKSPACE" "$TESTED" > "$raw/after.log" 2>&1 || after=$?
+          "$QUAL_PY" -I -S "$probe" report "$raw" "$before" "$after"
+      - name: Upload only allowlisted summaries, not the runner-private logs and journals
+        if: ${{ !cancelled() && steps.tree.outcome == 'success' }}
+        timeout-minutes: 5
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: qual-git-${{ matrix.leg }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/qual-reports/subject.txt
+            ${{ runner.temp }}/qual-reports/*.json
+          if-no-files-found: error
+          retention-days: 14
