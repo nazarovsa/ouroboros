@@ -1,0 +1,391 @@
+# Temporary diagnostic branch only. Each input tree is independently pinned.
+# Product pins must be reachable from the push. None may include the QA files.
+# The S-only leg uses the base HEAD and an independently pinned staged tree.
+name: 'QA only · #5513 dense history'
+
+on:
+  push:
+    branches: ['qa/history-5513-e1849e38']
+
+permissions:
+  contents: read
+
+jobs:
+  journey:
+    name: ${{ matrix.engine }} · base → C → S → both
+    if: github.repository == 'razzant/ouroboros'
+    runs-on: ubuntu-latest
+    timeout-minutes: 235
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      QA5513_ENGINE: ${{ matrix.engine }}
+      OUROBOROS_RUN_UI_SMOKE: '1'
+      OUROBOROS_EXPECT_BROWSER_ENGINES: ${{ matrix.engine }}
+      QA_BASE_COMMIT: ab9775dc9269d18bb4ad49ae87c8c03881718990
+      QA_BASE_TREE: 240362aa7ec17b2eb35bb4e994846bebb44849b7
+      QA_WEB_COMMIT: 707463766eba58647e153bcd0761e3cc1064bd1f
+      QA_WEB_TREE: 9265cb9a1f0b5b233513c6b3f0a86554292b0b00
+      QA_SERVER_COMMIT: ab9775dc9269d18bb4ad49ae87c8c03881718990
+      QA_SERVER_TREE: 30346d071db513db86b16d72b0dd45decb7b64d0
+      QA_BOTH_COMMIT: ab0f4bd9a419a17483e12c0bbb833821d4b33d73
+      QA_BOTH_TREE: 7f0bcbc8452dc5afd1c660d0545b2802cad26238
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Freeze the QA program and verify shared setup inputs
+        id: bind
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/qa-public" "$RUNNER_TEMP/qa-private" "$RUNNER_TEMP/qa-worktrees"
+          test "$GITHUB_SHA" = "$GITHUB_WORKFLOW_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          who="$GITHUB_SHA:.github/workflows/qa-history-5513.yml"
+          git show "$who" | sha256sum > "$RUNNER_TEMP/qa-public/workflow.sha256"
+          git show "$GITHUB_SHA:tests/test_qahistory5513.py" > "$RUNNER_TEMP/qa-private/driver.py"
+          sha256sum "$RUNNER_TEMP/qa-private/driver.py" > "$RUNNER_TEMP/qa-public/driver.sha256"
+          [[ "$QA_BASE_COMMIT" =~ ^[a-f0-9]{40}$ && "$QA_BASE_TREE" =~ ^[a-f0-9]{40}$ ]]
+          for pair in "$QA_BASE_COMMIT:$QA_BASE_TREE" "$QA_WEB_COMMIT:$QA_WEB_TREE" \
+                      "$QA_SERVER_COMMIT:$QA_SERVER_TREE" "$QA_BOTH_COMMIT:$QA_BOTH_TREE"; do
+            commit=${pair%:*}; tree=${pair#*:}
+            [[ "$commit" =~ ^[a-f0-9]{40}$ && "$tree" =~ ^[a-f0-9]{40}$ ]]
+            git merge-base --is-ancestor "$QA_BASE_COMMIT" "$commit"
+            git merge-base --is-ancestor "$commit" "$GITHUB_SHA"
+            if [[ "$tree" != "$QA_SERVER_TREE" ]]; then
+              test "$(git rev-parse "$commit^{tree}")" = "$tree"
+            else
+              test "$commit" = "$QA_BASE_COMMIT"
+            fi
+          done
+          test "$(printf '%s\n' "$QA_BASE_TREE" "$QA_WEB_TREE" "$QA_SERVER_TREE" "$QA_BOTH_TREE" | sort -u | wc -l)" -eq 4
+          # Setup is installed once for timing comparability. Refuse a leg
+          # whose dependency/runner inputs are not these same frozen bytes.
+          cat > "$RUNNER_TEMP/qa-private/pins" <<'EOF'
+          .github/actions/setup-python-env/action.yml
+          pyproject.toml
+          uv.lock
+          requirements-runtime.lock
+          scripts/ci_browser_install.py
+          scripts/download_python_standalone.sh
+          scripts/download_node_standalone.py
+          scripts/safe_test.py
+          ouroboros/claudexor_runtime_pin.json
+          EOF
+          mapfile -t paths < "$RUNNER_TEMP/qa-private/pins"
+          git diff --exit-code "$QA_BASE_COMMIT" "$GITHUB_SHA" -- "${paths[@]}"
+          printf 'workflow_commit=%s\nengine=%s\nrun_id=%s\nrun_attempt=%s\n' "$GITHUB_SHA" \
+            "$QA5513_ENGINE" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/qa-public/runner.txt"
+      - uses: ./.github/actions/setup-python-env
+        with:
+          interpreter: shipped
+          install-project: 'false'
+      - name: Install the shared pinned Node and this browser engine
+        id: browsers
+        timeout-minutes: 67
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/qa-browsers
+        run: python -I -S scripts/ci_browser_install.py --pinned-node "$QA5513_ENGINE"
+      - name: Run four separate test processes in order on this runner
+        id: matrix_journeys
+        if: ${{ !cancelled() && steps.browsers.outcome == 'success' }}
+        timeout-minutes: 111
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/qa-browsers
+          PLAYWRIGHT_NODEJS_PATH: ${{ github.workspace }}/node-standalone/bin/node
+        shell: bash
+        run: |
+          set -euo pipefail
+          priv="$RUNNER_TEMP/qa-private"; public="$RUNNER_TEMP/qa-public"
+          mapfile -t pinned_paths < "$priv/pins"
+          # With a subshell per leg, a failed binding, launch or assertion does
+          # not accidentally run commands on the wrong worktree. The outer
+          # loop still attempts the other three and records each actual exit.
+          run_leg() {
+            local label="$1" commit="$2" tree="$3" work proof
+            work="$RUNNER_TEMP/qa-worktrees/$label"; proof="$public/$label"
+            mkdir -p "$proof"
+            printf 'composition=%s\nworkflow_commit=%s\nexpected_commit=%s\nexpected_tree=%s\n' \
+              "$label" "$GITHUB_SHA" "$commit" "$tree" > "$proof/binding.txt"
+            [[ "$commit" =~ ^[a-f0-9]{40}$ && "$tree" =~ ^[a-f0-9]{40}$ ]]
+            test "$(git rev-parse --verify "$commit^{commit}")" = "$commit"
+            git merge-base --is-ancestor "$QA_BASE_COMMIT" "$commit"
+            git merge-base --is-ancestor "$commit" "$GITHUB_SHA"
+            git worktree add --quiet --detach "$work" "$commit"
+            cd "$work"
+            [[ -z "$(git status --porcelain)" ]]
+            test "$(git rev-parse HEAD)" = "$commit"
+            if [[ "$label" == server ]]; then
+              python -I -S "$GITHUB_WORKSPACE/.github/standalone.py" "$QA_BASE_COMMIT" "$QA_WEB_COMMIT" "$QA_BOTH_COMMIT"
+              test "$(git write-tree)" = "$tree"
+              git restore --worktree -- .
+              git diff --cached --stat > "$proof/server-only.txt"
+            fi
+            test "$(git write-tree)" = "$tree"
+            git diff --exit-code --
+            git diff --cached --exit-code "$QA_BASE_COMMIT" -- "${pinned_paths[@]}"
+            for file in tests/test_qahistory5513.py .github/workflows/qa-history-5513.yml .github/standalone.py; do
+              [[ ! -e "$file" && ! -L "$file" ]]
+            done
+            printf 'verified_head=%s\nverified_tree=%s\n' "$commit" "$tree" >> "$proof/binding.txt"
+            touch "$priv/$label-bound"
+            cp "$priv/driver.py" tests/test_qahistory5513.py
+            export QA5513_LABEL="$label" QA5513_EXPECT_COMMIT="$commit" QA5513_EXPECT_TREE="$tree" QA5513_OUT="$proof"
+            # Use a partial diagnostic, explicitly not the repository's full
+            # --require-ui-browser lane. A skipped or missing case must be red.
+            local rc=0 rc_evidence=0
+            python -I -S scripts/safe_test.py --evidence-dir "$priv/$label-artifacts" --timeout 1450 -- \
+              "$GITHUB_WORKSPACE/.venv/bin/python" -m pytest -o addopts='' -p no:cacheprovider -m ui_browser \
+              -q --tb=short --junitxml="$priv/$label.xml" tests/test_qahistory5513.py || rc=$?
+            python - "$priv/$label.xml" "$proof" "$label" "$QA5513_ENGINE" "$commit" "$tree" "$rc" <<'PY' || rc_evidence=$?
+          import json, sys, xml.etree.ElementTree as E
+          from pathlib import Path
+          xml, directory, label, engine, sha, tree, exit_code = sys.argv[1:]
+          out = Path(directory)
+          cases = E.parse(xml).getroot().findall('.//testcase') if Path(xml).is_file() else []
+          states = [{'name': c.get('name'), 'state': next((k for k in ('skipped','failure','error')
+                     if c.find(k) is not None), 'passed')} for c in cases]
+          (out/'junit-summary.json').write_text(json.dumps({'exit':int(exit_code),'cases':states}, indent=2)+'\n')
+          r = json.loads((out/'result.json').read_text()) if (out/'result.json').is_file() else {}
+          expected = {'outcome':'pass','composition':label,'engine':engine,'candidate_head':sha,'candidate_tree':tree}
+          if exit_code != '0' or states != [{'name':'test_qahistory5513','state':'passed'}] or any(r.get(k) != v for k,v in expected.items()):
+              raise SystemExit('missing or non-passing browser/checkout evidence')
+          PY
+            (( rc == 0 && rc_evidence == 0 ))
+          }
+          failed=0
+          for label in base web server both; do
+            case "$label" in
+              base)   commit="$QA_BASE_COMMIT"; tree="$QA_BASE_TREE" ;;
+              web)    commit="$QA_WEB_COMMIT"; tree="$QA_WEB_TREE" ;;
+              server) commit="$QA_SERVER_COMMIT"; tree="$QA_SERVER_TREE" ;;
+              both)   commit="$QA_BOTH_COMMIT"; tree="$QA_BOTH_TREE" ;;
+            esac
+            set +e
+            ( set -euo pipefail; run_leg "$label" "$commit" "$tree" )
+            code=$?
+            set -e
+            printf '%s\t%s\n' "$label" "$code" >> "$public/exits.tsv"
+            # The four observations are distinct and every one is required for acceptance.
+            if (( code != 0 )); then failed=1; fi
+          done
+          exit "$failed"
+      - name: Run one named related case per suite on both only
+        id: related
+        if: ${{ !cancelled() && steps.browsers.outcome == 'success' }}
+        timeout-minutes: 23
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/qa-browsers
+          PLAYWRIGHT_NODEJS_PATH: ${{ github.workspace }}/node-standalone/bin/node
+        shell: bash
+        run: |
+          set -euo pipefail
+          priv="$RUNNER_TEMP/qa-private"; out="$RUNNER_TEMP/qa-public"
+          test -f "$priv/both-bound"
+          cd "$RUNNER_TEMP/qa-worktrees/both"
+          test "$(git rev-parse HEAD)" = "$QA_BOTH_COMMIT"
+          test "$(git write-tree)" = "$QA_BOTH_TREE"
+          git diff --exit-code --
+          test "$(git status --porcelain)" = '?? tests/test_qahistory5513.py'
+          engine="$QA5513_ENGINE"
+          a="test_delegated_rows_live_reconnect_reload_root_child_source_and_final_gap[$engine]"
+          b="test_history_archive_navigation_arrival_retry_and_sparse_project[$engine]"
+          c="test_a_moved_newest_window_leaves_a_reader_in_history_in_place_and_a_return_keeps_the_passage[$engine]"
+          rc=0
+          python -I -S scripts/safe_test.py --evidence-dir "$priv/related-evidence" --timeout 1250 -- \
+            "$GITHUB_WORKSPACE/.venv/bin/python" -m pytest -o addopts='' -p no:cacheprovider -m ui_browser \
+            -q --tb=short --junitxml="$priv/related.xml" \
+            "tests/test_delegated_activity_browser.py::$a" "tests/test_chat_history_paging_browser.py::$b" \
+            "tests/test_history_bookmark_browser.py::$c" || rc=$?
+          python - "$priv/related.xml" "$out/related-junit-summary.json" "$rc" "$a" "$b" "$c" <<'PY'
+          import json, sys, xml.etree.ElementTree as E
+          from pathlib import Path
+          xml, output, rc, *wanted = sys.argv[1:]
+          cases = E.parse(xml).getroot().findall('.//testcase') if Path(xml).is_file() else []
+          states = [[c.get('name'), next((k for k in ('skipped','failure','error')
+                    if c.find(k) is not None), 'passed')] for c in cases]
+          Path(output).write_text(json.dumps({'exit':int(rc),'cases':states}, indent=2)+'\n')
+          if rc != '0' or sorted(states) != sorted([n,'passed'] for n in wanted):
+              raise SystemExit('related UI cases did not all run and pass')
+          PY
+      - name: Targeted Node, Python and size checks, serial on one runner
+        id: targeted
+        if: ${{ !cancelled() && matrix.engine == 'chromium' && steps.browsers.outcome == 'success' }}
+        timeout-minutes: 22
+        shell: bash
+        run: |
+          set -euo pipefail
+          pub="$RUNNER_TEMP/qa-public"; priv="$RUNNER_TEMP/qa-private"
+          py="$GITHUB_WORKSPACE/.venv/bin/python"
+          node="$GITHUB_WORKSPACE/node-standalone/bin/node"
+          code=0
+          for leg in web server both; do
+            set +e
+            (
+              set -euo pipefail
+              test -f "$priv/$leg-bound"
+              cd "$RUNNER_TEMP/qa-worktrees/$leg"
+              case "$leg" in
+                web) expected="$QA_WEB_COMMIT"; tree="$QA_WEB_TREE" ;;
+                server) expected="$QA_SERVER_COMMIT"; tree="$QA_SERVER_TREE" ;;
+                both) expected="$QA_BOTH_COMMIT"; tree="$QA_BOTH_TREE" ;;
+              esac
+              test "$(git rev-parse HEAD)" = "$expected"
+              test "$(git write-tree)" = "$tree"
+              git diff --exit-code --
+              cmp tests/test_qahistory5513.py "$priv/driver.py"
+              mv tests/test_qahistory5513.py "$priv/$leg-used-driver.py"
+              git diff --exit-code --
+              if [[ "$leg" != server ]]; then test -z "$(git status --porcelain)"; fi
+              if [[ "$leg" != server ]]; then
+                files=(web/tests/chat_history_perf.test.js web/tests/render_batch.test.js web/tests/chat_cap_rebuild.test.js
+                       web/tests/chat_header_census.test.js web/tests/chat_history_integration.test.js
+                       web/tests/chat_reading_position.test.js web/tests/project_history_ack.test.js
+                       web/tests/page_navigation.test.js web/tests/page_places.test.js web/tests/liveness_scan.test.js
+                       web/tests/history_timeline_dom.test.js web/tests/room_work.test.js)
+                if [[ "$leg" == both ]]; then
+                  files+=(web/tests/chat_history_pager.test.js web/tests/chat_history_reveal.test.js
+                          web/tests/delegated_activity_speech.test.js web/tests/history_timeline_work.test.js
+                          web/tests/place_history.test.js web/tests/review_split_history_pages.test.js
+                          web/tests/review_presentation.test.js web/tests/chat_history_replay.test.js web/tests/layout_batch.test.js)
+                fi
+                "$node" --test --test-concurrency=1 "${files[@]}"
+              fi
+              if [[ "$leg" != web ]]; then
+                python -I -S scripts/safe_test.py --evidence-dir "$priv/$leg-cli" --timeout 180 -- \
+                  "$py" -m pytest -o addopts='' -p no:cacheprovider -q tests/test_cli_transcript.py
+              fi
+              if [[ "$leg" == both ]]; then
+                python -I -S scripts/safe_test.py --evidence-dir "$priv/$leg-python" --timeout 420 -- \
+                  "$py" -m pytest -o addopts='' -p no:cacheprovider -q tests/test_chat_history_paging.py \
+                  tests/test_dialogue_probe.py tests/test_history_room_pages.py tests/test_presence_history.py tests/test_presence_call_door.py tests/test_place_history_projection.py \
+                  tests/test_project_unread_latest_arrival.py tests/test_history_after_cursor.py tests/test_history_after_repairs.py \
+                  tests/test_dialogue_packed_progress.py tests/test_dialogue_revision_roundtrip.py tests/test_dialogue_store.py \
+                  tests/test_history_read_cost.py tests/test_history_bounded_reads.py tests/test_client_contract_history.py \
+                  tests/test_generated_inventories.py tests/test_domain_manifest.py tests/test_room_archive.py
+              fi
+              if [[ "$leg" != server ]]; then
+                # Set the base *after* safe_test scrubs inherited config. It
+                # must be the exact product base in this full-depth checkout. Measure
+                # the local pair, not the encompassing diagnostic branch push.
+                python -I -S scripts/safe_test.py --evidence-dir "$priv/$leg-size" --timeout 240 -- \
+                  env -u GITHUB_EVENT_NAME OURO_SIZE_RATCHET_BASE_REF="$QA_BASE_COMMIT" OURO_BOOK_GROWTH_MODE=block \
+                  "$py" -m pytest -o addopts='' -p no:cacheprovider -m size_ratchet -q \
+                  tests/test_smoke.py tests/test_reference_book_budgets.py tests/test_repo_health_smoke.py
+              fi
+            ) > "$pub/$leg-targeted.log" 2>&1
+            rc=$?
+            set -e
+            printf '%s\t%s\n' "$leg" "$rc" >> "$pub/targeted-exits.tsv"
+            if (( rc != 0 )); then code=1; fi
+          done
+          exit "$code"
+      - name: Verify the shared chat layout after the project-width fix
+        if: ${{ !cancelled() && steps.browsers.outcome == 'success' }}
+        timeout-minutes: 9
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/qa-browsers
+          PLAYWRIGHT_NODEJS_PATH: ${{ github.workspace }}/node-standalone/bin/node
+          LAYOUT_BASE: 06f2c41fd011d7b954c341772d68dfc884272482
+          LAYOUT_TREE: e0e75617b9891a0fc410aaf2292c12bdda9c2991
+        shell: bash
+        run: |
+          set -euo pipefail
+          priv="$RUNNER_TEMP/qa-private"; public="$RUNNER_TEMP/qa-public"
+          git merge-base --is-ancestor "$QA_BASE_COMMIT" "$LAYOUT_BASE"
+          test "$(git merge-tree --write-tree "$LAYOUT_BASE" "$QA_BOTH_COMMIT")" = "$LAYOUT_TREE"
+          git worktree add --quiet --detach "$RUNNER_TEMP/qa-worktrees/layout" "$LAYOUT_BASE"
+          cd "$RUNNER_TEMP/qa-worktrees/layout"
+          git read-tree --reset -u "$LAYOUT_TREE"
+          test "$(git write-tree)" = "$LAYOUT_TREE"
+          git diff --exit-code --
+          mapfile -t pinned_paths < "$priv/pins"
+          git diff --cached --exit-code "$QA_BASE_COMMIT" -- "${pinned_paths[@]}"
+          if [[ "$QA5513_ENGINE" == chromium ]]; then
+            python -I -S scripts/safe_test.py --evidence-dir "$priv/layout-python" --timeout 110 -- \
+              "$GITHUB_WORKSPACE/.venv/bin/python" -m pytest -o addopts='' -p no:cacheprovider -q \
+              tests/test_history_attribution.py tests/test_room_history_reader.py > "$public/layout-python.txt" 2>&1
+          fi
+          name="test_restored_project_width_and_real_splitter_fit_before_paint[$QA5513_ENGINE]"
+          python -I -S scripts/safe_test.py --evidence-dir "$priv/layout-evidence" --timeout 400 -- \
+            "$GITHUB_WORKSPACE/.venv/bin/python" -m pytest -o addopts='' -p no:cacheprovider -m ui_browser \
+            -q --tb=short --junitxml="$priv/layout.xml" "tests/test_composer_first_frame_browser.py::$name"
+          python - "$priv/layout.xml" "$name" <<'PY' > "$public/layout.txt"
+          import os, sys, xml.etree.ElementTree as E
+          cases = E.parse(sys.argv[1]).getroot().findall('.//testcase')
+          assert len(cases) == 1 and cases[0].get('name') == sys.argv[2]
+          assert all(cases[0].find(k) is None for k in ('skipped','failure','error'))
+          print(os.environ['LAYOUT_BASE'], os.environ['QA_BOTH_COMMIT'], os.environ['LAYOUT_TREE'], sys.argv[2])
+          PY
+      - name: Report comparable burst observations and independent edge scans
+        if: ${{ !cancelled() }}
+        env:
+          RELATED_OUTCOME: ${{ steps.related.outcome }}
+          TARGETED_OUTCOME: ${{ steps.targeted.outcome }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          public="$RUNNER_TEMP/qa-public"
+          mkdir -p "$public"
+          python3 - "$public" <<'PY' | tee "$public/comparison.md" >> "$GITHUB_STEP_SUMMARY"
+          import json, os, sys
+          from pathlib import Path
+          folder = Path(sys.argv[1])
+          def read(label):
+              file = folder/label/'result.json'
+              if not file.is_file():
+                  return {}
+              return json.loads(file.read_text())
+          exits = folder/'exits.tsv'
+          exits = dict(row.split('\t') for row in exits.read_text().splitlines()) if exits.is_file() else {}
+          print(f'## #5513 on {os.environ["QA5513_ENGINE"]}')
+          print('Composition | exit | driver | older reads | largest older child rows | expanded HTML parses | burst overlaps | between overlaps | max key→input (ms) | max key→frame (ms) | interior edge scans')
+          print('|'.join(['---'] * 11))
+          results = {label:read(label) for label in ('base','web','server','both')}
+          for label, facts in results.items():
+              wire, wheel = facts.get('wire',{}), facts.get('wheel',{}).get('interior',{})
+              fields = (label, exits.get(label), facts.get('outcome'), wire.get('reads'), wire.get('max_older_child'),
+                        facts.get('child_dom', {}).get('html_parses'), facts.get('burst'), facts.get('between'),
+                        facts.get('burst_key_to_input_ms_max_upper'), facts.get('burst_key_to_frame_ms_max_upper'),
+                        wheel.get('scans'))
+              print(' | '.join(str(v) if v is not None else 'unknown' for v in fields))
+          for key in ('burst_key_to_input_ms_max_upper','burst_key_to_frame_ms_max_upper'):
+              for left, right in (('base','web'), ('base','server'), ('web','both'), ('server','both')):
+                  a, b = (results[leg].get(key) for leg in (left, right))
+                  print(f'\n{key} ({left} → {right}): {a:.3f} → {b:.3f} ms ({b-a:+.3f} ms).'
+                        if isinstance(a,(int,float)) and isinstance(b,(int,float)) else
+                        f'\n{key} ({left} → {right}): missing comparable burst witness.')
+          pinned_newest = results['base'].get('wire', {}).get('newest_seeded_rows')
+          differences = []
+          for leg in ('web','server','both'):
+              observation = results[leg].get('wire', {}).get('newest_seeded_rows')
+              if pinned_newest is not None and observation is not None and observation != pinned_newest:
+                  differences.append(leg)
+          print('\nSame seeded newest rows as base: ' + (f'differ on {", ".join(differences)}' if differences
+                else 'yes among observed legs' if pinned_newest is not None else 'unknown (base unavailable)') + '.')
+          print('\nBurst overlap samples only; base and C are uncapped observations. A smaller maximum here is not a latency SLA or an estimate of the worst case.')
+          print(f'\nRelated UI checks on both: `{os.environ.get("RELATED_OUTCOME") or "not run"}`.')
+          print(f'\nTargeted checks (Chromium runner only): `{os.environ.get("TARGETED_OUTCOME") or "not run"}`.')
+          base_edge = results['base'].get('wheel', {}).get('interior', {})
+          web_edge = results['web'].get('wheel', {}).get('interior', {})
+          def edge_proof(f):
+              return f.get('reads') == 0 and f.get('delta', 0) > 0
+          c_proven = (edge_proof(base_edge) and base_edge.get('scans', 0) > 1
+                      and edge_proof(web_edge) and web_edge.get('scans') == 1)
+          print(f'\nIndependent #5520 edge scan comparison: {"observed" if c_proven else "not established"}.')
+          if differences:
+              raise SystemExit('newest fixture projection changed; diagnose before attributing results')
+          PY
+      - name: Retain the synthetic witness and frames (no raw stores or JUnit)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: qa5513-${{ matrix.engine }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/qa-public/
+          retention-days: 7
+          if-no-files-found: error
