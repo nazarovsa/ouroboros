@@ -9,6 +9,8 @@ from typing import Any, Callable, Dict, Optional, Tuple
 log = logging.getLogger(__name__)
 _SESSION_ANSWER = "review_session_answer"
 REVIEW_START_LOOKUP_ONLY = "review_start_lookup_only"  # a new POST is fenced, not the original handoff
+# A full scope's written trust refusal and a thread record that does not bind its copy: the same send meets them again.
+SCOPE_REFUSALS = frozenset({"trust_full_access_required", "thread_binding_unproven"})
 
 
 def owned_started_review_custody(
@@ -381,11 +383,11 @@ def _legacy_capture(root: Any, entry: Any, invocation: Any, successor: Any, chec
 
 
 def lookup_recorded_review_start(root: Any, request: Any, slot: Any, row: Dict[str, Any], token: str,
-                                 *, subject_error: str = "", attach_only: bool = False) -> tuple[bool, Any]:
+                                 *, subject_error: str = "", attach_only: bool = False) -> tuple[str, Any]:
     """Non-creating lookup when a recorded start may be observed but not POSTed.
 
-    Returns ``(True, None)`` once ``delegate_accepted.recover`` binds an accepted run (``STARTED``) so the caller
-    joins and observes it without POSTing. On any miss, refusal or transport gap returns ``(False, actor)`` without
+    Returns ``(run_id, None)`` once an accepted run is bound (``STARTED``) so the caller joins and observes it
+    without POSTing. On any miss, refusal or transport gap returns ``("", actor)`` without
     persisting an outcome. A damaged checkout leaves its verified pending start in flight, not terminally lost in
     the commit ledger. Cold Continue's ``START_UNBOUND`` observation keeps its existing projection. Both can still
     bind by the same key; the bare ``service_gap`` comes only from a verified start (``review_recovery_facts``).
@@ -422,8 +424,8 @@ def lookup_recorded_review_start(root: Any, request: Any, slot: Any, row: Dict[s
                 claimant_slot_id=str(slot.slot_id or ""), claimant_operation_id=operation_id)
             owned = recorded_source_delivery(record)  # only now proven this seat's: what it recorded is said below
             if record.get("state") == "started" and record.get("run_id"):
-                owned_started_review_custody(custody, root, record, request.task_id)
-                return True, None
+                run_id, _ = owned_started_review_custody(custody, root, record, request.task_id)
+                return run_id, None
             if record.get("state") == "pending":
                 if attach_only:  # neither checkout admission nor launch is needed to observe the same start
                     state = "in_flight"
@@ -431,7 +433,7 @@ def lookup_recorded_review_start(root: Any, request: Any, slot: Any, row: Dict[s
                            seat_gateway(record, str(request.session_root or ""))[1])
                 held, read = recover(root, gateway, {**record, "invocation_id": token})
                 if held is not None:
-                    return True, None
+                    return held.run_id, None
                 if read["reason"] in NO_REPLAY:
                     code = str(read["reason"])
                     reason = f"the engine's lookup returned {read['lookup']}; {reason}"
@@ -446,7 +448,7 @@ def lookup_recorded_review_start(root: Any, request: Any, slot: Any, row: Dict[s
     actor = _row_actor(slot, operation_id, row, state=state, reason=reason)
     actor.failure_code = code  # every miss stays retryable, a found run its bind could not take included
     actor.usage.update(pending_invocation_id=token, custody_state=START_UNBOUND)
-    return False, join_service_gap(actor, owned)
+    return "", join_service_gap(actor, owned)
 
 
 def observe_recorded_review_start(root, request, slot, row, *, usage_ctx, subject_error=""):
@@ -539,12 +541,17 @@ def _start_token(invocation: Any) -> str:
     return str((getattr(invocation, "retry_state", None) or {}).get("pending_invocation_id") or "")
 
 
+def start_is_unsent(record: dict) -> bool:
+    """Handoff proof on an already-read START; callers establish its identity."""
+    from ouroboros.delegate_invocation import HANDOFF_UNSENT
+
+    return (record.get("state"), record.get("handoff")) == ("pending", HANDOFF_UNSENT) and not record.get("run_id")
+
+
 def never_handed_off(root: Any, invocation: Any) -> bool:
-    """Whether a selected continuation's START is durably proven never handed to a transport: still pending, recorded
-    ``unsent`` by its choice and never marked (``delegate_invocation.HANDOFF_UNSENT``, read now from the shared store).
+    """Read whether this selected continuation's START is still pending and provably never handed off.
     An unreadable record, an older row without the fact or any entered handoff proves nothing."""
     from ouroboros.delegate_custody import invocation_record
-    from ouroboros.delegate_invocation import HANDOFF_UNSENT
 
     token = _start_token(invocation)
     if root is None or not token or not continuation_send(invocation):
@@ -553,7 +560,43 @@ def never_handed_off(root: Any, invocation: Any) -> bool:
         record = invocation_record(root, token) or {}
     except Exception:  # an unread record is no proof
         return False
-    return record.get("state") == "pending" and record.get("handoff") == HANDOFF_UNSENT
+    return start_is_unsent(record)
+
+
+def read_continuation_denial(invocation: Any, data_root: Any, gateway: Any, record: Optional[Dict[str, Any]],
+                             run_id: str) -> None:
+    """Each send a pending START may still make (a selected continuation's first; an allowed replay of an entered one,
+    or of a seat's first START that its store fences let through: an old row, an engine naming no store), after its
+    accepted work and store were read and outside any lock: its stored full body met its scope's trust only when its
+    seat began. Accepted work (``run_id``) is never read again. On a temporary scope of a delegated seat a denial written
+    since is read, read only; a thread's own record must bind the one copy its START names (body and row), else nothing
+    is sent. A refusal holds a proven unsent continuation; otherwise it is lookup-only. For a Plan choice the
+    same task owns the send, so its verified START suffices to classify this refusal; the submission still rechecks."""
+    from ouroboros.gateways.claudexor import ClaudexorUnavailable
+
+    record = record or {}
+    body = record.get("request") or {}
+    if run_id or body.get("access") != "full" or record.get("state") != "pending":
+        return
+    from ouroboros.delegate_registration_policy import scope_full_access, thread_full_access
+    from ouroboros.review_execution import ReviewRouteUnavailable
+
+    execution, thread = body.get("execution") or {}, str(body.get("_thread_id") or "")
+    root = str((body.get("scope") or {}).get("root") or "")
+    copies = {str(path) for path in (execution.get("workspaceRoot"), record.get("execution_root")) if path}
+    try:
+        if thread:
+            thread_full_access(gateway, root, data_root, thread, next(iter(copies)) if len(copies) == 1 else "",
+                               read_only=True)
+        else:
+            scope_full_access(gateway, root, data_root, read_only=True,
+                              delegated=lambda: execution.get("delegated") is True)
+    except ClaudexorUnavailable as exc:
+        unsent = (continuation_send(invocation) and start_is_unsent(record)
+                  if getattr(invocation, "surface", "") == "plan_review" else never_handed_off(data_root, invocation))
+        effect = "this start is still unsent" if unsent else "the earlier handoff can only be looked up"
+        raise ReviewRouteUnavailable(f"{exc}; nothing was POSTed now, {effect}", held_before_send=unsent,
+                                     code=exc.code if unsent else REVIEW_START_LOOKUP_ONLY) from exc
 
 
 def paused_review_launch(exc, root, invocation, end, *, recovering):

@@ -407,7 +407,7 @@ def _delegate_start(ctx: ToolContext, prompt: str, max_seconds: Optional[int] = 
     from ouroboros.execution_domain import start_engine
     from ouroboros.gateways.claudexor import ClaudexorUnavailable
     from ouroboros.subagents import delegated_execution_workspace_root, delegated_run_shape, resolve_subagent_executor
-    from ouroboros.delegate_plan import bind_start, plan_facts
+    from ouroboros.delegate_plan import bind_start, plan_facts, start_full_access, start_uses_thread
     text = str(prompt or "")
     selector_root = str(root or "").strip()
     continuation_token, prior, argument_refusal = _start_argument_refusal(
@@ -545,7 +545,7 @@ def _delegate_start(ctx: ToolContext, prompt: str, max_seconds: Optional[int] = 
                 target_root, authority_source = record_auth["target_root"], "readonly"
             execution_root = (root if directory_options.get("isolation") == "live" else "") if directory_options else delegated_execution_workspace_root(gateway, authority, root)
             scope_root = (readonly_root or target_root) if execution_root or directory_options or (snapshot and authority.mode == "plan") else root
-            sticky = authority.mode == "plan" or bool(continuation.custody.get("thread_id"))  # a thread's turn carries no grant
+            sticky = start_uses_thread(continuation, authority, directory_options)
             service = service or session_service_directories(  # one preparation per start: an in-place one is made above
                 ctx, gateway, route, authority, snapshot=snapshot, payload=authority_source == "skill_payload", execution_root=execution_root or root, thread=sticky)
             beside = recorded_beside({"named_notes": _named_notes[1], "service_gap": service.limitation})
@@ -568,8 +568,8 @@ def _delegate_start(ctx: ToolContext, prompt: str, max_seconds: Optional[int] = 
                 persistent=bool(directory_options or is_in_place_run({"resource_ref": resource_ref})),
                 task_id=str(getattr(ctx, "task_id", "") or ""), invocation_id=invocation_id, preparation=registry_preparation,
                 used_workspace=used_workspace)
-            if authority.access == "full":
-                gateway.ensure_full_access(scope_root)
+            if authority.access == "full":  # a delegated run's own temporary scope is read, never granted
+                start_full_access(gateway, drive, continuation, authority, scope_root, readonly_root, root if snapshot else "")
             documents = attach_selected_documents(ctx, gateway, route.route_id, attachment_paths, _document_intent, _document_first_start)
             from ouroboros.held_note_sources import session_selection
 

@@ -36,6 +36,7 @@ import json
 import logging
 import os
 import pathlib
+import posixpath
 import re
 import shlex
 import shutil
@@ -975,7 +976,8 @@ class RemoteEngineGateway(FactMirror, ClaudexorGateway):
             self._record_phase(idempotency_key, "staging")
             staged = self._prepare_start(request, idempotency_key, prepared_transfer=prepared_transfer)
             if staged.get("access") == "full":
-                super().ensure_full_access(str((staged.get("scope") or {}).get("root") or ""))
+                root = str((staged.get("scope") or {}).get("root") or "")
+                super().ensure_full_access(root, temporary=self._staged_copy(staged, root, idempotency_key))
             if before_post is not None:
                 before_post()  # staging can outlive the replay's first authority check
             self._record_phase(idempotency_key, "posting", **({"expected_phase": "staging"} if indexed else {}))
@@ -1131,9 +1133,18 @@ class RemoteEngineGateway(FactMirror, ClaudexorGateway):
             staged["taskGroupId"] = task_group_id(str(idempotency_key))
         return staged
 
-    def ensure_full_access(self, root: str) -> Dict[str, Any]:
-        """Deferred: the grant is made for the run's staged copy when the run starts (``start_run``)."""
+    def ensure_full_access(self, root: str, *, temporary: bool = False) -> Dict[str, Any]:
+        """Deferred: ``start_run`` settles the trust of the run's own staged copy once it is prepared."""
         return {"repoRoot": str(root), "allowFullAccess": True, "deferred": "remote_staged_copy"}
+
+    def _staged_copy(self, staged: Dict[str, Any], root: str, key: str) -> bool:
+        """Is ``root`` this start's own staged copy (its run folder's ``work``) of a delegated run, outside any declared
+        workspace? Then its engine needs no trust record there (``ensure_full_access``'s ``temporary``)."""
+        from ouroboros.remote_workspace import run_folder
+
+        execution = staged.get("execution") if isinstance(staged.get("execution"), dict) else {}
+        return (not (self.engine_ref or {}).get("workspace") and execution.get("delegated") is True
+                and root == posixpath.join(run_folder(str(self.tunnel.get("remote_root") or ""), key), "work"))
 
     def register_project(self, root: str) -> str:
         raise _unavailable("remote_registration_unsupported", "A remote engine runs only staged copies or declared "

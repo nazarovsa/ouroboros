@@ -303,6 +303,7 @@ def collect_plan_participant(root: pathlib.Path, task_id: str, ask: Mapping[str,
     from ouroboros import plan_record
     from ouroboros.review_execution import ReviewRouteKind
     from ouroboros.review_operation import collect_recorded_review_actor, controller_state
+    from ouroboros.review_records import actor_held_before_send
 
     seat_id = str(participant.get("seat_id") or "")
     if _missing_plan_checkpoint(participant):
@@ -348,6 +349,8 @@ def collect_plan_participant(root: pathlib.Path, task_id: str, ask: Mapping[str,
     if (state == "custody_lost" and actor.get("failure_code") in {"review_custody_lost", UNREAD_OUTCOME}
             and _reserved_address_only(ask, participant) and controller_state(ask["dispatch_controller"]) != "dead"):
         return None  # without its outcome, a reserved address proves neither a send nor a loss while its dispatcher may live
+    if not participant.get(plan_record.HELD_BEFORE_SEND) and actor_held_before_send(actor):
+        return _plan_row_from_actor(actor, slot)  # the retained refusal was never linked, or only a read gap landed
     if state in {"in_flight", "pending_dispatch"} or (actor.get("late_result_pending") and state != "custody_lost"):
         return None  # still running or deferred to its controller
     return _plan_row_from_actor(actor, slot)
@@ -368,7 +371,12 @@ def _typed_facts_from(source: Any, get: Any) -> Dict[str, Any]:
 
 
 def _plan_row_from_actor(actor: Dict[str, Any], slot: Any) -> dict:
+    from ouroboros.review_operation import START_UNBOUND
+    from ouroboros.review_records import actor_held_before_send
+
     usage = actor.get("usage") or {}
+    unbound = (usage.get("custody_state") == START_UNBOUND and usage.get("delegated_start_attempted") is True
+               and not usage.get("delegated_run_id"))
     provenance = usage.get("verdict_provenance") or {}
     text = actor.get("raw_text") or ""
     error = actor.get("error") or ""
@@ -430,6 +438,7 @@ def _plan_row_from_actor(actor: Dict[str, Any], slot: Any) -> dict:
         # success and on pre-typed engines) so downstream never regresses to matching
         # the error prose for the code or the reset instant.
         **_typed_facts_from(actor, lambda source, key: source.get(key)),
+        **({"failure_code": "provider_outcome_unknown"} if unbound else {}),
         "physical_attempt_state": physical_attempt_state,
         "provider_status_code": provider_status_code,
         "capability_delta": usage.get("capability_delta") or [],
@@ -447,8 +456,9 @@ def _plan_row_from_actor(actor: Dict[str, Any], slot: Any) -> dict:
         # collector defers to it while it lives instead of reading the seat as dead.
         "review_controller": dict(usage.get("review_controller") or {}) if isinstance(usage.get("review_controller"), dict) else {},
         "operation_id": str(actor.get("operation_id") or ""),
-        "operation_state": str(actor.get("operation_state") or "settled"),
+        "operation_state": "custody_lost" if unbound else str(actor.get("operation_state") or "settled"),
         "late_result_pending": bool(actor.get("late_result_pending")),
+        **({"held_before_send": True} if actor_held_before_send(actor) else {}),
         "error_event_logged": actor.get("error_event_logged") is True,  # #1578 append receipt
         "awaiting_since": str(actor.get("awaiting_since") or ""),
         "pending_invocation_id": str(
@@ -535,6 +545,7 @@ def plan_participant_observation(row: Mapping[str, Any]) -> Dict[str, Any]:
         "error": str(row.get("error") or ""), "failure_code": str(row.get("failure_code") or ""),
         "reset_at": str(row.get("reset_at") or ""), "review_thread_id": str(row.get("review_thread_id") or ""),
         "prompt_ref": row.get("prompt_ref") or {}, "response_ref": row.get("response_ref") or {},
+        **({"held_before_send": True} if row.get("held_before_send") is True else {}),
         **{k: v for k, v in plan_row_typed_facts(dict(row)).items() if k in _PARTICIPANT_FACT_KEYS},
         **{k: row[k] for k in _PARTICIPANT_RECEIPT_KEYS if row.get(k)},
         **{k: row[k] for k in ("reported_model", "resolved_model", "executions") if k in row},

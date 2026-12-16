@@ -194,7 +194,10 @@ def _answer(root, record: Optional[dict], request_facts) -> Optional[dict]:
             "state": record["state"], "run_id": record["run_id"], **bound_facts(record)}
 
 
-def read(root, invocation_id: str, request_facts) -> Optional[dict]:
+def read(root, invocation_id: str, request_facts, *, txn=None) -> Optional[dict]:
+    """Read one START, optionally in the caller's transaction on this same store."""
+    if txn is not None:
+        return _answer(root, _read(txn, invocation_id), request_facts)
     from ouroboros import store
 
     with store.open_store(root, write=False) as txn:

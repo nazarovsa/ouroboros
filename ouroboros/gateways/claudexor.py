@@ -36,6 +36,7 @@ import httpx
 from ouroboros.config import (
     CLAUDEXOR_MIN_VERSION,
     CLAUDEXOR_PROTOCOL_MAJOR,
+    CLAUDEXOR_TRUST_SOURCE_MIN_VERSION,
     get_claudexor_quota_refresh_timeout_sec,
 )
 from ouroboros.effort_evidence import validated_effort_resolution, validated_prompt_cache_ttl
@@ -239,13 +240,16 @@ class DaemonEndpoint:
     descriptor_identity: tuple = ()
 
 
-def engine_at_least(version: str, minimum: str) -> bool:
+def engine_at_least(version: str, minimum: str, *, release: bool = False) -> bool:
     """Is the reported engine at or past ``minimum``? THE version-floor predicate.
 
     One reader, so the handshake's transport floor and a lane's own feature floor
     cannot disagree about what "old enough to refuse" means. An unparsable or absent
-    version compares as ``(0,)`` — below every floor, so it fails CLOSED.
+    version compares as ``(0,)`` — below every floor, so it fails CLOSED. ``release``:
+    only a validated ``X.Y.Z`` release passes, for a floor that changes what an answer means.
     """
+    if release and not re.fullmatch(r"\d+\.\d+\.\d+", str(version or "")):
+        return False
     pair: List[tuple] = []
     for value in (version, minimum):
         parts: List[int] = []
@@ -865,13 +869,20 @@ class ClaudexorGateway(ClaudexorUploadGateway, ClaudexorMaintenanceGateway, Clau
                 return str(row.get("id") or "")
         return ""
 
-    def ensure_full_access(self, root: str) -> Dict[str, Any]:
+    @property
+    def trust_source_named(self) -> bool:
+        """Does a scoped trust answer here name its ``source`` (``CLAUDEXOR_TRUST_SOURCE_MIN_VERSION``, a validated release)?"""
+        return engine_at_least(self.engine_version, CLAUDEXOR_TRUST_SOURCE_MIN_VERSION, release=True)
+
+    def ensure_full_access(self, root: str, *, temporary: bool = False) -> Dict[str, Any]:
         """Create a missing scoped full grant; the caller owns when to request it.
 
         A daemon that names ``source`` distinguishes absence (``default``, grant)
         from an explicit refusal (``file``). An older daemon omits ``source``;
         the file list still distinguishes them, and its path stays authoritative
-        when a legacy record has no repoRoot.
+        when a legacy record has no repoRoot. ``temporary`` (razzant/claudexor#772): the caller proved ``root`` a
+        scope this installation made for one delegated run, which runs without a record. Where the answer names its
+        source it is only read: a written choice decides, ``default`` returns as read, nothing is listed or written.
         """
         target = str(root)
         body = self._request("GET", f"/v2/trust?repoRoot={quote(target, safe='')}")
@@ -881,15 +892,22 @@ class ClaudexorGateway(ClaudexorUploadGateway, ClaudexorMaintenanceGateway, Clau
         state = _trust_state(entries[0])
         if state["repoRoot"] != target:
             raise ClaudexorUnavailable("malformed_response", "Scoped trust lookup returned a different root")
-        if state["allowFullAccess"]:
-            return state
         refusal = ClaudexorUnavailable(
             "trust_full_access_required", "Full access is disabled for this scope; its existing choice was preserved. "
             "Lower this call with access=workspace_write or select Workspace write on the actor row.",
             status_code=403,
         )
-        # An unrecognized source keeps the list: only the two named values skip it.
         source = state.get("source")
+        if temporary and self.trust_source_named:
+            if source not in ("file", "default") or (source == "default" and state["allowFullAccess"]):
+                raise ClaudexorUnavailable("malformed_response", "Scoped trust lookup named no consistent source "
+                                           "for this temporary scope; nothing was granted")
+            if source == "file" and not state["allowFullAccess"]:
+                raise refusal
+            return state
+        if state["allowFullAccess"]:
+            return state
+        # An unrecognized source keeps the list: only the two named values skip it.
         if source == "file":
             raise refusal
         if source != "default":

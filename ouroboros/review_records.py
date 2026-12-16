@@ -65,6 +65,14 @@ def reported_review_cost(usage: Mapping[str, Any], headers: Mapping[str, Any] | 
                  if key.lower() == "x-openrouter-cost"), None)
 
 
+def actor_held_before_send(actor: Any) -> bool:
+    """Producer proof of a released, unsent choice, not the general in-flight state."""
+    state, usage = ((actor.get("operation_state"), actor.get("usage")) if isinstance(actor, Mapping)
+                    else (getattr(actor, "operation_state", None), getattr(actor, "usage", None)))
+    return (state == "in_flight" and isinstance(usage, Mapping) and usage.get("held_before_send") is True
+            and not usage.get("delegated_run_id"))
+
+
 def build_author_disposition(
     *,
     disposition: str,

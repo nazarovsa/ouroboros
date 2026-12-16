@@ -27,7 +27,7 @@ from ouroboros.delegate_custody import custody_root, invocation_record, run_timi
 from ouroboros.observability import new_call_id
 from ouroboros import review_pause, usage_accounting
 from ouroboros.review_pause import author_detaches
-from ouroboros.review_session_custody import REVIEW_START_LOOKUP_ONLY
+from ouroboros.review_session_custody import REVIEW_START_LOOKUP_ONLY, SCOPE_REFUSALS
 from ouroboros.review_session_preparation import review_first_start_window
 from ouroboros.model_wait import (
     calendar_scope, copy_wait_context, execution_deadline_scope, monotonic_now,
@@ -702,9 +702,9 @@ def retryable_review_exception(
     from ouroboros.loop_llm_call import classify_llm_exception
     from ouroboros.owner_pause import OwnerPauseRefused
 
-    # Owner controls end this send attempt; the session transport may wrap a typed Pause.
+    # Owner controls end this send attempt (the session transport may wrap a typed Pause), and so does a scope refusal.
     if (isinstance(exc, OwnerPauseRefused) or isinstance(exc.__cause__, OwnerPauseRefused)
-            or getattr(exc, "code", "") == REVIEW_START_LOOKUP_ONLY or review_retry_cancelled(usage_ctx)):
+            or getattr(exc, "code", "") in (REVIEW_START_LOOKUP_ONLY, *SCOPE_REFUSALS) or review_retry_cancelled(usage_ctx)):
         return False
 
     history = attempt_history

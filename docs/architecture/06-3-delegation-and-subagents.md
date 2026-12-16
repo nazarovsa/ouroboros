@@ -154,7 +154,7 @@ Disclosed isolation residuals: a non-owner orphan's verdict stays with its dispo
 
 #### Access disclosure
 
-**Native access disclosure.** Full access has no filesystem sandbox; snapshots own delivery. `CLAUDEXOR_DELEGATED_MARKER_MIN_VERSION` is a schema floor, not proof of confinement. DELEGATED_ADMISSION §§4, 6, 8 specifies `route_health`, `delegate_run_unconfined` and the distinction between proven HOME breach and missing evidence.
+**Native access disclosure.** Full access has no filesystem sandbox; snapshots own delivery. `CLAUDEXOR_DELEGATED_MARKER_MIN_VERSION` is a schema floor, not proof of confinement. DELEGATED_ADMISSION specifies trust (§3), `route_health`, `delegate_run_unconfined` and proven HOME breach versus missing evidence (§§4, 6, 8).
 
 **Authority.** `delegate_start` (`tools/delegate.py`) permits lowering access, never overriding scope or isolation. Retry replays rights and instructions. Native access grants no task or edit authority. `_containment_breach` checks applied access and HOME; widening cancels (`access_profile_widened`), narrower passes.
 

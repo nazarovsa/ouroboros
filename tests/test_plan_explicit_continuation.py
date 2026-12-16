@@ -733,8 +733,8 @@ def test_stopped_fast_seats_successor_and_unknown_sibling_share_one_completion(p
     from ouroboros.plan_intention_ledger import producer_answer
     from ouroboros.review_ledger import read_source
     from ouroboros.usage_accounting import PhysicalAttemptCapture
-    from tests.test_late_review_marks import _Council
-    from tests.test_plan_review_event_route import _mailbox_entries
+    from tests._plan_council import _Council
+    from ouroboros.owner_mailbox import drain_owner_entries
 
     h = plan_session
     ctx = h.make_ctx()
@@ -779,7 +779,7 @@ def test_stopped_fast_seats_successor_and_unknown_sibling_share_one_completion(p
         return released
 
     def frames():
-        return [entry for entry in _mailbox_entries(h.drive, "task-1") if str(entry.get("msg_id") or "").startswith("plan-complete:")]
+        return [entry for entry in drain_owner_entries(h.drive, "task-1", set()) if str(entry.get("msg_id") or "").startswith("plan-complete:")]
 
     monkeypatch.setattr(review_wave.ReviewWave, "release_roster", staticmethod(release))
     monkeypatch.setattr(FakeGateway, "get_run", held_get_run)
@@ -1466,6 +1466,672 @@ def test_a_plan_choice_at_a_reached_budget_fence_sends_no_turn_and_with_room_it_
         text, result = _call(ctx, continue_seats=chosen)
     assert result.status == "ok", text
     assert _settled(h, "answered")["superseded_operation_ids"] == [stopped["operation_id"]] and len(h.engine.turns) == 2
+
+
+@pytest.mark.parametrize("last", ["refusal", "barrier", "unknown", "lost-response", "lookup", "outcome-read-eio",
+                                 "outcome-read-eio-before-publication"])
+def test_a_full_plan_choice_held_by_a_trust_denial_stays_pending_through_a_read_and_is_sent_once_when_allowed(
+        plan_session, monkeypatch, last):
+    """claudexor#772: a full seat on the task's own drive, a folder this installation made, so its trust is only read.
+    A denial written since holds its successor's first turn unsent under its key. Its worker reads only after the
+    dispatch barrier took its row: its typed refusal lands after that row (``refusal``), or the stale row lands after
+    the whole refusal (``barrier``). A plain read after that worker exited, by a process that did not make the choice,
+    rewrites neither the participant, its ledger nor its START even if a second START read would be busy. The worker
+    itself also faces contention on its next START read immediately after the denial. Neither order announces
+    completion. A cold reader's I/O error leaves the saved refusal intact, even when Plan did not take it. Once allowed,
+    the same choice sends the same turn once and announces the real
+    outcome: an answer, an entered handoff without a run ID (queued response or socket loss), or a run found later by
+    the exact invocation's lookup. A live run found that way still owes its reply, without another completion frame."""
+    from ouroboros import claudexor_daemon, delegate_custody, delegate_invocation, observability, review_custody, review_operation, review_substrate
+    from ouroboros.delegate_accepted import TURN_LOOKUP
+    from ouroboros.gateways.claudexor import ClaudexorUnavailable
+    from ouroboros.owner_mailbox import drain_owner_entries
+    from ouroboros.review_thread_continuity import thread_turn_request
+    from ouroboros.store import StoreBusy
+
+    h = plan_session
+    monkeypatch.setitem(FakeGateway.catalog_entry, "accessProfilesSupported", ["readonly", "workspace_write", "full"])
+    h.state["slots"] = [replace(h.state["slots"][0], session_access="full")]
+    trust, denied, original = [], [], FakeGateway.__init__
+    released, waited, refused, dispatch = threading.Event(), [], [], review_substrate.run_review_request
+    finish_turn = threading.Event()
+    polling_accepted = threading.Event()
+    get_run = FakeGateway.get_run
+    lookups, visible, running = [], False, True
+    denial_read = threading.local()
+    read_start = delegate_custody.invocation_record
+
+    def source_naming(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        self.engine_version, self.trust_source_named = "5.1.0", True  # its trust answer names its source
+
+    def read_trust(self, root, temporary=False):
+        trust.append((str(root), temporary))
+        if denied:
+            waited.append(released.wait(30))  # the held worker reads once the test has fixed which row lands last
+            denial_read.busy = True  # contended only on this worker, only after it had the verified START
+            raise ClaudexorUnavailable("trust_full_access_required", "denied since the seat began", status_code=403)
+        return {"repoRoot": str(root), "allowFullAccess": False, "source": "default"}
+
+    def contend_after_denial(root, invocation_id, **kwargs):
+        if getattr(denial_read, "busy", False):
+            denial_read.busy = False
+            raise StoreBusy("the START store became busy at the trust refusal", reason="contention")
+        return read_start(root, invocation_id, **kwargs)
+
+    def stale_barrier(*args, **kwargs):  # the row taken at the barrier, returned only after its refusing worker ended
+        result = dispatch(*args, **kwargs)
+        if denied and last == "barrier" and not refused:
+            released.set()
+            operation = _participant(h)[1]["operation_id"]
+            refused.append(_eventually(lambda: (operation in _live_operations(), _participant(h)[1]),
+                                       lambda seen: not seen[0] and seen[1].get("failure_code"), "the refusal landing")[1])
+        return result
+
+    def records():  # the held turn's participant, its ask's ledger record and its START
+        return _participant(h)[1], load_record(h.drive, ask["record_id"]), delegate_custody.invocation_record(h.drive, token)
+
+    def successor_frames():
+        return [row for row in drain_owner_entries(h.drive, "task-1", set(), 1, include_acknowledged=True)
+                if str(row.get("msg_id") or "").startswith(f"plan-complete:task-1:{ask['ask_id']}:{ask['record_id']}:")]
+
+    def hold_answer(self, run_id, **kwargs):
+        if run_id == "run-2":
+            assert finish_turn.wait(30), "the retry was not released"
+            if last == "lookup" and running:
+                polling_accepted.set()
+                return _terminal_detail("", state="running")
+        return get_run(self, run_id, **kwargs)
+
+    def post_without_run_id(self, thread, request, *, idempotency_key):
+        assert finish_turn.wait(30), "the retry was not released"
+        h.engine.turns.append((thread, dict(request), idempotency_key))
+        if last != "unknown":
+            raise ClaudexorUnavailable("daemon_unreachable", "lost response after entering the POST")
+        return {"state": "queued"}
+
+    def lookup_turn(self, thread, request, *, idempotency_key):
+        lookups.append((thread, dict(request), idempotency_key))
+        if not visible:
+            return {"status": "not_found", "storeId": "plan-store"}
+        h.engine.keys[idempotency_key] = "run-2"
+        return {"status": "found", "storeId": "plan-store",
+                "handle": {"jobId": "run-2", "runId": "run-2", "threadId": thread, "state": "running"}}
+
+    def thread_record(self, thread_id):  # the engine's record keeps what the thread was made with
+        made = h.engine.threads[0]
+        return {"id": thread_id, "turns": [{"id": f"turn-{run}", "runId": run} for run in h.engine.keys.values()],
+                "thread": {"id": thread_id, "repoRoot": made["scope"]["root"], "workspaceMode": made["workspace"],
+                           "workspaceRoot": made.get("workspaceRoot")}}
+
+    def own_drive():  # no workspace or room folder: the plan's folder is the task's own drive
+        made = h.make_ctx(active_workspace=False)
+        made.task_metadata["resource_intent"] = {"kind": "explicit_none"}
+        return made
+
+    def kept():
+        seat = _participant(h)[1]
+        return (seat["status"], seat["operation_id"], seat.get("pending_invocation_id"), bool(seat.get("unresolved")),
+                seat.get("operation_state") in {"in_flight", "pending_dispatch"})
+
+    monkeypatch.setattr(FakeGateway, "__init__", source_naming)
+    monkeypatch.setattr(FakeGateway, "ensure_full_access", read_trust, raising=False)
+    monkeypatch.setattr(FakeGateway, "get_thread", thread_record, raising=False)
+    ctx = own_drive()
+    _write(ctx, ask=["s2"])
+    stopped, _offers = _offered(h, ctx)
+    ask, _ = _participant(h)
+    root = h.engine.threads[0]["scope"]["root"]
+    assert h.engine.threads[0]["workspace"] == "delegated" and trust == [(root, True)]  # read, never granted
+    chosen = [{"seat_id": "s2", "operation_id": stopped["operation_id"]}]
+    monkeypatch.setattr(review_substrate, "run_review_request", stale_barrier)
+    unlinked = last == "outcome-read-eio-before-publication"
+    update = plan_record.update_participant
+    missed = []
+
+    def refuse_publication(*args, seat_id, facts, **kwargs):
+        if seat_id == "s2" and facts.get("held_before_send"):
+            missed.append(facts["operation_id"])
+            raise StoreBusy("Plan write unavailable after retaining the refusal", reason="contention")
+        return update(*args, seat_id=seat_id, facts=facts, **kwargs)
+
+    with monkeypatch.context() as worker:
+        if unlinked:
+            worker.setattr(plan_record, "update_participant", refuse_publication)
+        worker.setattr(delegate_custody, "invocation_record", contend_after_denial)
+        denied.append(True)
+        continued_text, continued_result = _call(ctx, continue_seats=chosen)
+        released.set()  # ``refusal``: the barrier's row is recorded before the held worker reads its denial
+        [decision] = load_record(h.drive, ask["record_id"])["rows"][0]["continuations"]
+        token = decision["invocation_id"]
+        _eventually(lambda: (decision["operation_id"] in _live_operations(), len(trust)), lambda seen: seen == (False, 2),
+                    "the held turn's worker reading the denial and exiting")
+    start = delegate_custody.invocation_record(h.drive, token)
+    assert (start["state"], start["handoff"]) == ("pending", "unsent") and len(h.engine.turns) == 1
+    assert kept() == ("pending", decision["operation_id"], token, False, True)
+    assert waited == [True] and len(refused) == (1 if last == "barrier" else 0), (waited, refused)
+    if refused:
+        assert refused[0]["failure_code"] == "trust_full_access_required", refused[0]
+        assert continued_result.status == "ok" and "Recorded hold before sending in ask" in continued_text
+        assert f"repeat plan_task(continue_seats={json.dumps(chosen)})" in continued_text
+        assert "Awaiting dispatch confirmation" not in continued_text and "may pay twice" not in continued_text
+    ask_after_hold, seat = _participant(h)
+    before_frames = successor_frames()
+    with review_custody._ACTIVE_LOCK:
+        assert not any(key.endswith(ask["retry_key"]) for key in review_custody._RELEASED_WAVES)
+    before = records()
+    chooser, state = before[0].get("review_controller"), review_operation.controller_state
+    observed, rereads = [], []
+    observe_start = review_operation._invocation_for_operation
+    read_current = delegate_invocation.invocation_record
+
+    def observe(*args):
+        found = observe_start(*args)
+        if found and found.get("invocation_id") == token:
+            observed.append((found["state"], found["handoff"]))
+        return found
+
+    def contend(reader):
+        def read(root, invocation_id, **kwargs):
+            if invocation_id == token and observed:
+                rereads.append(invocation_id)
+                raise StoreBusy("the START store became busy after the first read", reason="contention")
+            return reader(root, invocation_id, **kwargs)
+        return read
+
+    if last.startswith("outcome-read-eio"):
+        read_call = observability.read_call_payload
+        fail_call = f"{decision['operation_id']}_error"
+        manifest, _, _ = read_call(h.drive, task_id="task-1", call_id=fail_call)
+        assert manifest["producer_complete"]
+        faults = []
+
+        def unread_once(root, *, task_id, call_id):
+            if (task_id, call_id) == ("task-1", fail_call) and not faults:
+                faults.append(call_id)
+                raise OSError(errno.EIO, "saved refusal temporarily unreadable")
+            return read_call(root, task_id=task_id, call_id=call_id)
+
+        with monkeypatch.context() as cold:
+            cold.setattr(review_operation, "controller_state",
+                         lambda identity, **kw: "dead" if identity == chooser else state(identity, **kw))
+            cold.setattr(observability, "read_call_payload", unread_once)
+            _, result = _call(own_drive())
+        assert result.status == "ok" and faults == [fail_call]
+        assert len(h.engine.turns) == 1 and successor_frames() == []
+        if unlinked:
+            assert set(missed) == {decision["operation_id"]} and not seat.get("held_before_send")
+            gap, ledger, durable = records()
+            assert gap.get("failure_code") == "review_outcome_unread" and gap.get("unresolved")
+            assert (ledger, durable) == before[1:]
+        else:
+            assert records() == before
+
+    with monkeypatch.context() as restarted:  # a later process reads: the one that made the choice is gone
+        restarted.setattr(review_operation, "controller_state",
+                          lambda identity, **kw: "dead" if identity == chooser else state(identity, **kw))
+        restarted.setattr(review_operation, "_invocation_for_operation", observe)
+        restarted.setattr(delegate_custody, "invocation_record", contend(read_start))
+        restarted.setattr(delegate_invocation, "invocation_record", contend(read_current))
+        text, result = _call(own_drive())
+    assert result.status == "ok", text
+    assert observed == [("pending", "unsent")], observed
+    if unlinked:
+        ask_after_hold, seat = _participant(h)
+        assert seat.get("held_before_send") and not seat.get("unresolved")
+        assert records()[1:] == before[1:]
+        before = records()
+    # Report every failed invariant in the test-only overlay on the old candidate, including the late-barrier case.
+    assert ((seat["operation_state"], seat["failure_code"]), "this start is still unsent" in seat["error"],
+            bool(ask_after_hold.get("completion_announced")), before_frames, rereads, records() == before) == (
+               ("in_flight", "trust_full_access_required"), True, False, [], [], True)
+    assert "earlier attempt held before sending (trust_full_access_required)" in text
+    assert f"repeat plan_task(continue_seats={json.dumps(chosen)})" in text
+    assert "dispatch not confirmed" not in text and "may pay twice" not in text and "arrives in your mailbox" not in text
+    assert len(h.engine.turns) == 1 and trust == [(root, True)] * 2  # nothing sent, no trust read
+    denied.clear()
+    monkeypatch.setattr(FakeGateway, "get_run", hold_answer)
+    ambiguous = last in {"unknown", "lost-response", "lookup"}
+    if ambiguous:
+        monkeypatch.setattr(FakeGateway, "start_thread_turn", post_without_run_id)
+    if last == "lookup":
+        monkeypatch.setattr(FakeGateway, "lookup_thread_turn", lookup_turn, raising=False)
+        method, path = TURN_LOOKUP
+        monkeypatch.setattr(FakeGateway, "operations", lambda self: [{"method": method, "path": path}], raising=False)
+        monkeypatch.setattr(claudexor_daemon, "read_owned_gateway", lambda **kwargs: FakeGateway())
+    try:
+        text, result = _call(ctx, continue_seats=chosen)
+        assert result.status == "ok" and not successor_frames(), text
+    finally:
+        finish_turn.set()
+    [frame] = _eventually(successor_frames, bool, "the completion after the admitted turn")
+    assert frame["msg_id"].endswith(f":{decision['operation_id']}")
+    actual = _participant(h)[1]
+    assert (actual["operation_id"], actual["superseded_operation_ids"]) == (decision["operation_id"], [stopped["operation_id"]])
+    assert not actual.get("held_before_send")
+    if ambiguous:
+        assert actual["status"] == "pending" and actual["unresolved"], actual
+        assert "s2: outcome unknown" in frame["text"] and "may pay twice" in frame["text"], frame
+        assert delegate_custody.invocation_record(h.drive, token)["handoff"] == delegate_invocation.HANDOFF_ENTERED
+    else:
+        assert actual["status"] == "answered" and "1 answered" in frame["text"], (actual, frame)
+        assert "may pay twice" not in frame["text"] and "held before sending" not in frame["text"], frame
+    _eventually(_live_operations, lambda ops: decision["operation_id"] not in ops, "the released worker to exit")
+    if last == "lost-response":
+        text, result = _call(ctx)
+        assert result.status == "ok" and "pending — outcome unknown" in text and "may pay twice" in text
+        assert "held before sending" not in text and len(h.engine.turns) == 2
+    _call(ctx, continue_seats=chosen)  # already resolved or unknown; neither is another send
+    if last == "lookup":
+        assert lookups and all(query == ("thread-1", thread_turn_request(start["request"]), token) for query in lookups)
+        visible = True
+        text, result = _call(ctx, continue_seats=chosen)
+        try:
+            assert result.status == "ok" and polling_accepted.wait(30), text
+            assert "Read plan_task() for the reply" in text and "arrives in your mailbox" not in text
+            assert (delegate_custody.invocation_record(h.drive, token)["run_id"], len(h.engine.turns)) == ("run-2", 2)
+            assert _participant(h)[1]["status"] == "pending" and decision["operation_id"] in _live_operations()
+        finally:
+            running = False
+        answered = _settled(h, "answered")  # the rejoined live worker, not another POST, collects the reply
+        assert answered["status"] == "answered" and answered["reply"]["prose"] == json.loads(CLEAN)["prose"], answered
+    assert successor_frames() == [frame]
+    assert h.engine.turns[1:] == [("thread-1", thread_turn_request(start["request"]), token)]
+    assert trust == [(root, True)] * 3
+    assert [entry["invocation_id"] for entry in load_record(h.drive, ask["record_id"])["rows"][0]["continuations"]] == [token]
+
+
+@pytest.mark.parametrize(("order", "lost_response", "adviser"), [
+    pytest.param("sibling-first", False, "", id="sibling-first"),
+    pytest.param("retry-first", False, "", id="retry-first"),
+    pytest.param("older-sibling-snapshot", False, "", id="older-sibling-snapshot"),
+    pytest.param("sibling-first", True, "", id="lost-response-sibling-first"),
+    pytest.param("older-sibling-snapshot", True, "", id="lost-response-older-sibling-snapshot"),
+    pytest.param("sibling-first", True, "live", id="adviser-in-flight"),
+    pytest.param("older-sibling-snapshot", True, "live", id="adviser-older-snapshot"),
+    pytest.param("sibling-first", True, "busy", id="adviser-handoff-read-busy"),
+    pytest.param("lookup-first", True, "", id="lookup-before-sibling"),
+    pytest.param("lookup-publishing", True, "", id="lookup-before-prior-publisher-exits"),
+    pytest.param("lookup-expired-wait", True, "", id="lookup-keeps-bound-run-after-publication-wait-expires"),
+    pytest.param("lookup-old-snapshot", True, "", id="lookup-after-sibling-snapshot"),
+    pytest.param("lookup-started", True, "", id="lookup-started-before-plan-link"),
+    pytest.param("lookup-plan-gap", True, "", id="lookup-with-plan-read-gap"),
+    pytest.param("lookup-final-gap", True, "", id="lookup-with-last-reply-secondary-read-gap"),
+    pytest.param("lookup-bound-failure", True, "", id="lookup-then-bound-failure"),
+])
+def test_counted_plan_choice_released_again_after_an_unsent_hold_reports_unknown_once(
+        plan_session, monkeypatch, order, lost_response, adviser):
+    from ouroboros import claudexor_daemon, config, delegate_invocation, review_continuation, review_custody
+    from ouroboros import review_substrate, review_wave, reviewer_slot_config
+    from ouroboros.delegate_accepted import TURN_LOOKUP
+    from ouroboros.gateways.claudexor import ClaudexorUnavailable
+    from ouroboros.owner_mailbox import drain_owner_entries
+    from ouroboros.review_operation import START_UNBOUND
+    from ouroboros.review_thread_continuity import thread_turn_request
+    from ouroboros.store import StoreBusy
+    from ouroboros.tools import plan_ask
+    from tests._plan_council import _Council
+
+    h = plan_session
+    h.state["slots"][0] = replace(h.state["slots"][0], session_access="full")
+    h.state["slots"].append(review_substrate.ReviewSlot(slot_id="s1", model="m/a", subagent_id="s1"))
+    if adviser:  # compose s2 as an enabled catalogue addition, not a counted reviewer
+        added = h.state["slots"].pop(0)
+        monkeypatch.setattr(reviewer_slot_config, "catalog_review_row", lambda _snapshot, name: SimpleNamespace(subagent_id=name))
+        monkeypatch.setattr(reviewer_slot_config, "_delivery_slot", lambda _row, **_kw: added)
+    transport = _Council({"m/a": CLEAN})
+    monkeypatch.setattr("ouroboros.tools.plan_review_runtime.LLMClient", transport)
+    monkeypatch.setitem(FakeGateway.catalog_entry, "accessProfilesSupported", ["readonly", "workspace_write", "full"])
+    held, deny, entered, respond, copied, publish_sibling = (threading.Event() for _ in range(6))
+    original_init, release = FakeGateway.__init__, review_wave.ReviewWave.release_roster
+    settle = plan_ask.settle_released_reply
+    lookup = order.startswith("lookup-")
+    overlap = order in {"lookup-publishing", "lookup-expired-wait"}
+    published_unbound, leave_registry = threading.Event(), threading.Event()
+    polling, finish = threading.Event(), threading.Event()
+    get_run = FakeGateway.get_run
+    lookup_calls = []
+
+    def gateway(self, *args, **kwargs):
+        original_init(self, *args, **kwargs)
+        self.engine_version, self.trust_source_named = "5.1.0", True
+
+    def trust(self, root, temporary=False):
+        assert temporary
+        if deny.is_set():
+            assert held.wait(30), "the first continuation was not released"
+            raise ClaudexorUnavailable("trust_full_access_required", "denied since the seat began", status_code=403)
+        return {"repoRoot": str(root), "allowFullAccess": False, "source": "default"}
+
+    def thread(self, thread_id):
+        made = h.engine.threads[0]
+        return {"id": thread_id, "turns": [{"id": f"turn-{run}", "runId": run} for run in h.engine.keys.values()],
+                "thread": {"id": thread_id, "repoRoot": made["scope"]["root"], "workspaceMode": made["workspace"],
+                           "workspaceRoot": made.get("workspaceRoot")}}
+
+    def post_without_run_id(self, thread_id, request, *, idempotency_key):
+        h.engine.turns.append((thread_id, dict(request), idempotency_key))
+        entered.set()
+        assert respond.wait(30), "the fake POST never got its transport outcome"
+        if lost_response:
+            raise ClaudexorUnavailable("daemon_unreachable", "lost response after entering the POST")
+        return {"state": "queued"}
+
+    publication_thread = threading.local()
+
+    def publication(ctx, *, actor, **kwargs):
+        if actor.slot_id == "s1" and order in {"older-sibling-snapshot", "lookup-old-snapshot", "lookup-started", "lookup-plan-gap"}:
+            if lookup:
+                stale = kwargs["settled_actors"]["s2"]["actor"]
+                assert stale.usage["custody_state"] == START_UNBOUND and not stale.usage.get("delegated_run_id")
+            copied.set()  # _publish_settlement has already copied the wave under its lock
+            assert publish_sibling.wait(30), "the old sibling callback never got to write Plan"
+        publication_thread.seat_id = actor.slot_id
+        settle(ctx, actor=actor, **kwargs)
+        if overlap and actor.slot_id == "s2" and actor.usage.get("custody_state") == START_UNBOUND:
+            published_unbound.set()  # the Plan row is written, but _publish_settlement still owns this _ACTIVE entry
+            assert leave_registry.wait(30), "the old publisher was not allowed to return"
+
+    def find_run(self, thread_id, request, *, idempotency_key):
+        lookup_calls.append((thread_id, dict(request), idempotency_key))
+        h.engine.keys[idempotency_key] = "run-2"
+        return {"status": "found", "storeId": "plan-store",
+                "handle": {"jobId": "run-2", "runId": "run-2", "threadId": thread_id, "state": "running"}}
+
+    def live_run(self, run_id, **kwargs):
+        if run_id == "run-2" and not finish.is_set():
+            polling.set()
+            return _terminal_detail("", state="running")
+        return get_run(self, run_id, **kwargs)
+
+    def release_rejoined(request, slots, entries, returned, deadlines, clock):
+        if not returned:  # a real observer reaches the fake engine; a stale actor would be returned immediately
+            assert polling.wait(20), "the worker did not reach its bound-run read before release"
+        return release(request, slots, entries, returned, deadlines, clock)
+
+    def barrier(request, slots, entries, returned, deadlines, clock):
+        if len(slots) == 2:
+            assert entries["s2"].event.wait(20)  # the original stopped s2 is already available
+        elif not deny.is_set():
+            assert entered.wait(20), "the resumed worker never reached the same-key POST"
+            if order == "older-sibling-snapshot":
+                transport.release()
+                assert copied.wait(20), "the sibling never took the old roster snapshot"
+        released = release(request, slots, entries, returned, deadlines, clock)
+        assert released == ({"s1"} if len(slots) == 2 else {"s2"})
+        return released
+
+    def frames():
+        return [row for row in drain_owner_entries(h.drive, "task-1", set()) if str(row.get("msg_id") or "").startswith("plan-complete:")]
+
+    def seats():
+        ask = _participant(h)[0]
+        return ask, {seat["seat_id"]: seat for seat in ask["participants"]}
+
+    def wait_for_exit(operation):
+        _eventually(_live_operations, lambda live: operation not in live, f"publication of {operation} finishing")
+
+    monkeypatch.setattr(FakeGateway, "__init__", gateway)
+    monkeypatch.setattr(FakeGateway, "ensure_full_access", trust, raising=False)
+    monkeypatch.setattr(FakeGateway, "get_thread", thread, raising=False)
+    monkeypatch.setattr(plan_ask, "settle_released_reply", publication)
+    monkeypatch.setattr(review_wave.ReviewWave, "release_roster", staticmethod(barrier))
+    ctx = h.make_ctx(active_workspace=False)
+    ctx.task_metadata["resource_intent"] = {"kind": "explicit_none"}
+    try:
+        _write(ctx, ask=["s2", "s1"])
+        _eventually(lambda: _call(ctx)[0], lambda read: OFFER in read, "the read offering the stopped s2")
+        ask, roster = seats()
+        s1, stopped = roster["s1"], roster["s2"]
+        assert stopped["status"] == "failed"  # the initial barrier waits for this seat's stopped result
+        assert s1["owner_marked"] and stopped["owner_marked"] is (not adviser) and s1["operation_id"] in _live_operations()
+        chosen = [{"seat_id": "s2", "operation_id": stopped["operation_id"]}]
+        deny.set()
+        text, result = _call(ctx, continue_seats=chosen)
+        assert result.status == "ok", text
+        [decision] = next(row for row in load_record(h.drive, ask["record_id"])["rows"] if row["seat_id"] == "s2")["continuations"]
+        operation, token = decision["operation_id"], decision["invocation_id"]
+        held.set()
+        wait_for_exit(operation)
+        start = delegate_invocation.invocation_record(h.drive, token)
+        assert start["handoff"] == delegate_invocation.HANDOFF_UNSENT and len(h.engine.turns) == 1
+        assert seats()[1]["s2"]["held_before_send"] and not frames()
+
+        deny.clear()
+        monkeypatch.setattr(FakeGateway, "start_thread_turn", post_without_run_id)
+        text, result = _call(ctx, continue_seats=chosen)
+        assert result.status == "ok" and entered.is_set(), text
+        while_post_pending = None
+        during_retry = None
+        if adviser:
+            read_start = delegate_invocation.read
+
+            def busy_start(root, invocation_id, request_facts):
+                if invocation_id == token:
+                    raise StoreBusy("the addressed handoff is temporarily unreadable", reason="contention")
+                return read_start(root, invocation_id, request_facts)
+
+            with monkeypatch.context() as snapshot:
+                if adviser == "busy":
+                    snapshot.setattr(delegate_invocation, "read", busy_start)
+                publish_sibling.set()
+                transport.release()
+                wait_for_exit(s1["operation_id"])
+            [during_retry] = frames()
+            assert operation in _live_operations() and not respond.is_set()
+            line = during_retry["text"]
+            assert "counted participants settled — 1 answered" in line and "may pay twice" not in line
+            if adviser == "busy":
+                assert "prior attempt held before sending (s2 [trust_full_access_required]: current handoff not confirmed" in line
+                assert "advisers still working" not in line and "start was still unsent" not in line
+            else:
+                assert "retry handoff recorded (s2:" in line and "held before sending" not in line, line
+        elif order == "sibling-first":
+            transport.release()
+            wait_for_exit(s1["operation_id"])
+            with review_custody._ACTIVE_LOCK:
+                wave = review_custody._RELEASED_WAVES.get(f"plan_review|task-1|{ask['retry_key']}")
+                while_post_pending = dict(wave["slots"]) if wave is not None else None
+        if not adviser:
+            assert not frames(), "an unsent hold or a still-working counted seat cannot complete the ask"
+
+        respond.set()
+        if overlap:
+            assert published_unbound.wait(20) and operation in _live_operations()
+        else:
+            wait_for_exit(operation)
+        if lookup:
+            assert not frames() and seats()[1]["s2"]["unresolved"]
+            if order in {"lookup-old-snapshot", "lookup-started", "lookup-plan-gap"}:
+                transport.release()
+                assert copied.wait(20), "the sibling did not capture the unbound result"
+            bound_failure = order == "lookup-bound-failure"
+            if bound_failure:
+                h.engine.fates["run-2"] = "stop"
+            final_reply_written = threading.Event()
+            with monkeypatch.context() as rejoin:
+                rejoin.setattr(FakeGateway, "lookup_thread_turn", find_run, raising=False)
+                method, path = TURN_LOOKUP
+                rejoin.setattr(FakeGateway, "operations", lambda self: [{"method": method, "path": path}], raising=False)
+                rejoin.setattr(FakeGateway, "get_run", live_run)
+                rejoin.setattr(claudexor_daemon, "read_owned_gateway", lambda **kwargs: FakeGateway())
+                rejoin.setattr(review_wave.ReviewWave, "release_roster", staticmethod(release_rejoined))
+                if order in {"lookup-started", "lookup-plan-gap"}:
+                    update, read = plan_record.update_participant, delegate_invocation.read
+                    faults = []
+
+                    def read_for_claim(root, invocation_id, request_facts, *, txn=None):
+                        if (txn is not None and invocation_id == token
+                                and getattr(publication_thread, "seat_id", None) == "s1" and not faults):
+                            faults.append(invocation_id)
+                            raise StoreBusy("Cannot confirm the START inside the completion claim", reason="contention")
+                        return read(root, invocation_id, request_facts, txn=txn)
+
+                    def after_start(*args, seat_id, facts, **kwargs):
+                        if seat_id == "s2" and kwargs.get("expected") and facts.get("delegated_run_id") == "run-2":
+                            assert delegate_invocation.invocation_record(h.drive, token)["run_id"] == "run-2"
+                            assert not seats()[1]["s2"].get("delegated_run_id") and seats()[1]["s2"]["unresolved"]
+                            publish_sibling.set()
+                            wait_for_exit(s1["operation_id"])
+                            assert seats()[1]["s1"]["status"] == "answered"
+                            assert faults == ([token] if order == "lookup-plan-gap" else [])
+                            assert not frames(), "an old unbound outcome cannot finish a STARTED seat before its Plan link"
+                        return update(*args, seat_id=seat_id, facts=facts, **kwargs)
+
+                    rejoin.setattr(plan_record, "update_participant", after_start)
+                    if order == "lookup-plan-gap":
+                        rejoin.setattr(delegate_invocation, "read", read_for_claim)
+                if order == "lookup-final-gap":
+                    record_reply, load = plan_ask.record_reply, plan_record.load_plan_record
+
+                    def finish_last_reply(*args, **kwargs):
+                        result = record_reply(*args, **kwargs)
+                        if result is not None and getattr(publication_thread, "seat_id", None) == kwargs["seat_id"] == "s2":
+                            ask_done = next(a for a in result["asks"] if a["ask_id"] == ask["ask_id"])
+                            last = next(p for p in ask_done["participants"] if p["seat_id"] == "s2")
+                            if last["status"] == "answered":
+                                publication_thread.wrote_answer = True
+                                final_reply_written.set()
+                        return result
+
+                    def busy_secondary_read(*args, **kwargs):
+                        if getattr(publication_thread, "wrote_answer", False):
+                            publication_thread.wrote_answer = False
+                            raise StoreBusy("One redundant Plan read failed after recording the final reply", reason="contention")
+                        return load(*args, **kwargs)
+
+                    rejoin.setattr(plan_ask, "record_reply", finish_last_reply)
+                    rejoin.setattr(plan_record, "load_plan_record", busy_secondary_read)
+                try:
+                    if order == "lookup-expired-wait":
+                        with monkeypatch.context() as expired:
+                            expired.setattr(config, "NESTED_SETTLEMENT_MARGIN_SEC", 0)
+                            text, result = _call(ctx, continue_seats=chosen)
+                            row = seats()[1]["s2"]
+                            assert result.status == "ok" and (row["status"], row["delegated_run_id"]) == ("pending", "run-2"), text
+                            assert not polling.is_set() and not frames() and len(h.engine.turns) == 2
+                        leave_registry.set()
+                        wait_for_exit(operation)
+                    if order == "lookup-publishing":
+                        waiting, replay = threading.Event(), []
+                        wait = review_continuation._await_publication
+
+                        def wait_on_publication(*args, **kwargs):
+                            waiting.set()
+                            return wait(*args, **kwargs)
+
+                        rejoin.setattr(review_continuation, "_await_publication", wait_on_publication)
+                        observer = threading.Thread(target=lambda: replay.append(_call(ctx, continue_seats=chosen)), daemon=True)
+                        observer.start()
+                        try:
+                            _eventually(lambda: waiting.is_set() or not observer.is_alive(), bool, "the rejoin meeting the old publisher")
+                            assert operation in _live_operations() and len(h.engine.turns) == 2 and not frames()
+                        finally:
+                            leave_registry.set()
+                            observer.join(30)
+                        assert not observer.is_alive() and len(replay) == 1
+                        text, result = replay[0]
+                    else:
+                        text, result = _call(ctx, continue_seats=chosen)
+                    assert result.status == "ok" and polling.is_set(), text
+                    _eventually(lambda: seats()[1]["s2"].get("delegated_run_id"), lambda run: run == "run-2",
+                                "the recovered run's Plan link")
+                    transport.release()
+                    publish_sibling.set()
+                    wait_for_exit(s1["operation_id"])
+                    assert not frames(), "an old unbound outcome cannot finish its now-bound running seat"
+                    assert not seats()[1]["s2"].get("unresolved")
+                finally:
+                    leave_registry.set()
+                    finish.set()
+                    wait_for_exit(operation)
+            if order == "lookup-final-gap":
+                assert final_reply_written.is_set(), "the callback never successfully recorded the final reply"
+            [frame] = frames()
+            outcome = "1 answered, 1 failed" if bound_failure else "2 answered"
+            assert outcome in frame["text"] and "unresolved" not in frame["text"], frame
+            assert frame["msg_id"] == f"plan-complete:task-1:{ask['ask_id']}:{ask['record_id']}:{operation}"
+            actual = seats()[1]["s2"]
+            assert (actual["status"], actual["delegated_run_id"]) == ("failed" if bound_failure else "answered", "run-2")
+            assert not bound_failure or actual["failure_code"] == "vendor_limit", actual
+            assert lookup_calls == [("thread-1", thread_turn_request(start["request"]), token)]
+            assert h.engine.turns[1:] == lookup_calls and transport.calls == ["m/a"]
+            assert delegate_invocation.invocation_record(h.drive, token)["run_id"] == "run-2"
+            return
+        if not adviser and order != "sibling-first":
+            assert not frames(), "the counted sibling has not linked its answer"
+            transport.release()
+            publish_sibling.set()
+            wait_for_exit(s1["operation_id"])
+        assert len(completion := frames()) == 1, (completion, while_post_pending)
+        if not adviser and order == "sibling-first":
+            assert while_post_pending == {"s1": "ok", "s2": ""}, "the sibling retired a wave with a released worker"
+        [frame] = completion
+        assert frame["msg_id"] == f"plan-complete:task-1:{ask['ask_id']}:{ask['record_id']}:{operation}"
+        if adviser:
+            assert frame == during_retry  # a late adviser must not repeat the counted completion
+        else:
+            assert "1 answered, 1 unresolved (s2: outcome unknown" in frame["text"] and "may pay twice" in frame["text"]
+            assert "held before sending" not in frame["text"] and "still owed" not in frame["text"]
+        _, latest = seats()
+        sibling, s2 = latest["s1"], latest["s2"]
+        assert sibling["status"] == "answered" and sibling["reply"]["prose"] == json.loads(CLEAN)["prose"]
+        assert (s2["operation_id"], s2["status"], s2["operation_state"], s2["failure_code"]) == (
+            operation, "pending", "custody_lost", "provider_outcome_unknown" if lost_response else "queued_without_run_id")
+        assert s2["unresolved"] and not s2.get("held_before_send")
+        assert delegate_invocation.invocation_record(h.drive, token)["handoff"] == delegate_invocation.HANDOFF_ENTERED
+        assert h.engine.turns[1:] == [("thread-1", thread_turn_request(start["request"]), token)]
+        with monkeypatch.context() as repeat:
+            repeat.setattr(review_wave.ReviewWave, "release_roster", staticmethod(release))
+            _call(ctx, continue_seats=chosen)
+        assert frames() == [frame] and len(h.engine.turns) == 2 and transport.calls == ["m/a"]
+    finally:
+        held.set()
+        respond.set()
+        leave_registry.set()
+        finish.set()
+        publish_sibling.set()
+        transport.release()
+
+
+@pytest.mark.parametrize("counted", [True, False], ids=["counted", "adviser"])
+def test_a_siblings_completion_observes_the_released_unsent_choice(harness, counted):
+    """The held worker ended, but its Plan link has not landed. Only a held counted seat defers completion."""
+    from ouroboros.delegate_custody import START_REQUESTED, emit
+    from ouroboros.delegate_invocation import HANDOFF_UNSENT
+    from ouroboros.owner_mailbox import drain_owner_entries
+    from ouroboros.review_custody import RELEASED_UNRESOLVED
+    from ouroboros.review_records import ReviewActorRecord
+    from ouroboros.tools.plan_ask import settle_released_reply
+
+    ctx = harness.make_ctx()
+    request = SimpleNamespace(surface="plan_review", reconciliation_identity={"plan_ask_id": "a1"}, retry_key="wave")
+    assert emit(harness.drive, START_REQUESTED, {"task_id": "task-1", "surface": "plan_review", "slot_id": "held",
+                "operation_id": "successor", "invocation_id": "token", "handoff": HANDOFF_UNSENT})
+    plan_record.append_ask(harness.drive, "task-1", {"ask_id": "a1", "revision": None, "retry_key": "wave", "participants": [
+        {"seat_id": "held", "status": "pending", "owner_marked": counted, "operation_id": "successor",
+         "pending_invocation_id": "token", "superseded_operation_ids": ["stopped"], "route": "agent_session"},
+        {"seat_id": "sibling", "status": "pending", "owner_marked": True, "operation_id": "late"},
+    ]})
+    held = ReviewActorRecord(slot_id="held", model="fake-review", status="error", error="denied before sending",
+                             failure_code="trust_full_access_required", operation_id="successor", operation_state="in_flight",
+                             usage={"pending_invocation_id": "token", "held_before_send": True})
+    sibling = ReviewActorRecord(slot_id="sibling", model="fake-review", status="ok", raw_text=CLEAN,
+                                operation_id="late", operation_state="late_settled")
+    settle_released_reply(ctx, request=request, task_id="task-1", actor=sibling,
+                          settled_wave={"held": RELEASED_UNRESOLVED, "sibling": "ok"}, settled_actors={"held": {"actor": held}})
+    ask, seat = _participant(harness)
+    assert (seat["status"], seat["failure_code"], seat.get("unresolved")) == ("pending", "trust_full_access_required", False)
+    frames = [row["text"] for row in drain_owner_entries(harness.drive, "task-1", set(), 1)
+              if row.get("msg_id", "").startswith("plan-complete:")]
+    assert bool(ask.get("completion_announced")) is not counted
+    if counted:
+        assert not frames
+    else:
+        [frame] = frames
+        assert "counted participants settled" in frame and "held before sending (held [trust_full_access_required]:" in frame
+        assert "start was still unsent when checked" in frame and "repeat the same choice" in frame
+        assert "may pay twice" not in frame and "advisers still working" not in frame
 
 
 def test_a_plan_turn_whose_launch_crosses_its_window_end_is_never_sent(plan_session, monkeypatch):

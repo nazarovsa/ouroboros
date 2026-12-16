@@ -754,6 +754,19 @@ class ReviewCoordinator:
             )
             if isinstance(executor, ReviewSlotExecutor):
                 failure_custody = executor.attempt_costs.project(failure_custody, failed=True)
+            if request.surface == "plan_review":
+                from ouroboros.review_continuation import PREFIX
+                from ouroboros.review_operation import START_UNBOUND
+
+                if (operation_state == "settled" and call_id.startswith(PREFIX)
+                        and getattr(exc, "delegated_start_attempted", False)
+                        and invocation["id"] and invocation["id"] == failure_custody.get("pending_invocation_id")
+                        and not failure_custody.get("delegated_run_id")):
+                    # The POST's worker returned unbound. Plan can announce the unknown outcome, while review
+                    # custody keeps this exact key available to rejoin a run that a later lookup proves accepted.
+                    failure_custody.update(custody_state=START_UNBOUND, delegated_start_attempted=True)
+                elif operation_state == "in_flight" and isinstance(exc, ReviewRouteUnavailable) and exc.held_before_send:
+                    failure_custody["held_before_send"] = True
             actor = ReviewActorRecord(
                 slot_id=slot.slot_id,
                 model=slot.model,

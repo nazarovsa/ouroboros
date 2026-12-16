@@ -48,7 +48,8 @@ ceiling (`delegate_plan.py`); legacy plans without one confer nothing.
 Plan answers and clarifications stay read-only. `/v2/threads/:id/turns` uses the workspace bound at thread creation;
 the turn can carry folder geometry, not `execution.delegated` or a workspace override (`review_thread_continuity`).
 Git/payload plans keep their private snapshot; ordinary folders can implement in place under write admission.
-A different workspace, including a new scoped copy, needs a fresh executor.
+A new workspace needs a fresh executor. A plan thread rejects a directory copy
+before registration or trust checks.
 
 The harness can execute model-generated commands under the operator's OS
 identity. It is not assumed hostile, but the host cannot review each command
@@ -262,36 +263,33 @@ A user whose run ended before creation prepares again on the next start.
 ## 3. What Ouroboros actually controls
 
 Ouroboros selects and delivers an immutable Claudexor runtime through
-`claudexor_runtime_pin.json` and `claudexor_runtime.py`. Executable bytes live
-under `DATA_DIR/state/cx`; credentials and daemon state remain separately under
-`DATA_DIR/claudexor`. The reviewed pin selects the next spawn, while the serving
-process may still run an earlier pin until its lifecycle ends. Admission uses
-the engine version returned by the connected daemon's handshake.
+`claudexor_runtime_pin.json` and `claudexor_runtime.py`: executable bytes under
+`DATA_DIR/state/cx`, credentials and daemon state apart under
+`DATA_DIR/claudexor`. The reviewed pin selects the next spawn; the serving
+process may run an earlier pin until it ends. Admission uses the engine version
+from the connected daemon's handshake.
 
-Claudexor implements the harness boundary. Ouroboros controls admission,
-execution-root preparation, custody and reporting through the control API; it
-cannot infer an applied boundary merely from having delivered a particular
-engine build.
+Claudexor owns confinement; Ouroboros uses the control API to admit work, prepare
+roots, keep custody and report applied facts. A build proves no applied boundary.
+The child's worktree shell already runs as the operator; the token adds
+control-plane authority. Refusing delegation without a boundary would lose
+useful work, so the host checks request support and reports each attempt's facts.
 
-The marginal escalation matters: this child already holds a shell in its
-assigned worktree, running the operator's code as the operator. Access to the
-daemon token adds control-plane authority, but withholding the whole lane
-because a host has no boundary mechanism would also remove useful delegated
-execution. The contract therefore checks required request support and reports
-what each attempt actually received.
-
-New configured sessions default to full native access; an explicit owner row or
-invocation may lower it. Full requests no OS sandbox. The private execution
-snapshot still owns patch delivery (an `in_place` run's edits are the delivery), and
-explicit task constraints remain in force.
-The owned gateway grants full access only for an absent scoped trust record,
-preserving an existing denial. Older immutable snapshots without an access field
-keep workspace_write; retries keep their exact recorded request. Review
-sessions run at their seat's configured access in a private checking copy (a
-catalog session row defaults to full), and explicitly read-only seats and tasks
-retain readonly/ask. Scoped HOME and
-actual-access receipts remain separate facts, and scoped trust grants persist
-without an automatic cleanup policy.
+New configured sessions default to full native access unless an explicit owner
+row or invocation lowers it. Full requests no OS sandbox; snapshots own delivery
+(an `in_place` run delivers its edits) and explicit task constraints bind. The
+owned gateway grants full access only for absent scoped trust; grants persist
+and denials bind. For delegated temporary scopes on engines with named source
+(5.1.0+, §4), trust is only read: a reused review thread must prove its copy
+(else `thread_binding_unproven`) and read its original scope too. A pending
+local full START on such a scope rereads trust at send admission (permitted
+retries too); refusal keeps it pending. This check neither revokes an admitted
+send nor gates lookup of an accepted start.
+Older immutable snapshots without an access field keep workspace_write; retries
+keep their exact recorded request.
+Review sessions run at their seat's access (a catalog row defaults to full) in a
+private checking copy; explicitly read-only seats and tasks keep readonly/ask.
+Scoped HOME and actual-access receipts stay separate facts.
 
 ## 3a. Selected task documents
 
@@ -558,14 +556,13 @@ The constants in `ouroboros/config.py` answer request-compatibility questions:
 | From 3.2.0, below `CLAUDEXOR_DELEGATED_MARKER_MIN_VERSION` (3.3.0) | Read-only shape is supported; `execution.delegated` is not | Read-only delegation remains available; a mutating shape gets `engine_rejects_delegated_marker` |
 | From 3.3.0 | Delegated marker is schema-compatible | Admission can proceed subject to route readiness; confinement is read from attempt evidence |
 | From `CLAUDEXOR_DELEGATED_WORKSPACE_ROOT_MIN_VERSION` (3.8.1) | Separate `execution.workspaceRoot` is supported | Stable target registration and private execution root stay distinct (§2a) |
+| From `CLAUDEXOR_TRUST_SOURCE_MIN_VERSION` (5.1.0) | Scoped trust names `source` | A delegated run's own scope (`temporary_scope`) is only read; a denial, unreadable or inconsistent answer refuses |
 
-These floors are not a platform-support matrix. A version describes a build,
-not what a particular attempt applied. Raising the marker floor to a release
-that contains a boundary would still not prove that boundary exists on every
-host; it would also refuse older engines that can execute with honest
-unconfined disclosure. The report must instead follow the attempt evidence
-in §8. The floors are compatibility minima, not a claim that the managed pin
-or serving engine currently equals one of them.
+The floors are compatibility minima, not a platform-support matrix or the
+managed pin or serving engine version: a version names a build, not what an
+attempt applied. A marker floor at a release with a boundary would not prove it
+on every host and would refuse older engines running with honest unconfined
+disclosure; the report follows attempt evidence (§8).
 
 ## 5. Why a version at all, and why not a capability probe
 
@@ -580,9 +577,9 @@ A behavioral test of the start endpoint would be the operation itself: sending
 the field to an engine that accepts it starts a run. Admission uses the
 compatibility constant instead of spending a model run to probe that schema.
 
-For the BOUNDARY question no probe is needed, because the engine already answers it — after
-the fact, on the attempt record (§8). That answer is a fact about the run rather than a
-prediction about a build, which is why it, and not the version, is what the report is built on.
+The BOUNDARY question needs no probe: the engine answers it after the fact, on the attempt
+record (§8). That answer is a fact about the run, not a prediction about a build, so the
+report builds on it, not on the version.
 
 ## 6. The rule
 

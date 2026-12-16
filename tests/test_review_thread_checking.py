@@ -701,3 +701,143 @@ def test_writable_plan_seat_packet_keeps_the_snapshot_source_rule(author, tmp_pa
         assert "CHECKING COPY" in turn["instructions"]
         assert "never the raw evidence locators it withholds" in turn["instructions"]
         assert "not an OS sandbox" in turn["instructions"]
+
+
+class _SourceNamingThreads(ThreadGateway):
+    """A thread engine whose scoped trust answer names its source (claudexor#772, from 5.1.0). ``bind``: its thread
+    record keeps the binding the thread was created with (Claudexor's projection); else one that names none."""
+
+    trust_source_named = True
+
+    def __init__(self, bind):
+        super().__init__()
+        self.engine_version, self.bind = "5.1.0", bind
+
+    def ensure_full_access(self, root, *, temporary=False):
+        self.trust.append((root, temporary))
+        return {"allowFullAccess": True}
+
+    def create_thread(self, request, *, idempotency_key):
+        created = super().create_thread(request, idempotency_key=idempotency_key)
+        if self.bind:
+            self.thread.update(repoRoot=request["scope"]["root"], workspaceMode=request["workspace"],
+                               workspaceRoot=request.get("workspaceRoot"))
+        return created
+
+
+@pytest.mark.parametrize("bind, temporary, reads", [
+    (True, True, [True, True]),  # a new thread is made delegated; the reused one's own record still binds it
+    (False, True, [True]),  # a reused thread whose record proves no binding: refused, nothing granted or sent
+    (True, False, [False, False]),  # the owner's own folder keeps its trust contract
+], ids=["bound", "unproven-reuse", "ordinary"])
+def test_a_writable_thread_seat_only_reads_the_trust_of_its_temporary_scope(
+    author, tmp_path, fake_route, monkeypatch, bind, temporary, reads,  # noqa: F811
+):
+    FakeGateway.catalog_entry["accessProfilesSupported"] = ["readonly", "workspace_write", "full"]
+    gateway = _SourceNamingThreads(bind)
+    monkeypatch.setattr(claudexor_daemon, "ensure_owned_gateway", lambda: gateway)
+    drive = tmp_path / "drive"
+    if temporary:  # a folder in a task's own drive is one this installation made
+        (drive / "task_drives" / "task-1").mkdir(parents=True)
+        author = author.rename(drive / "task_drives" / "task-1" / "author")
+    source = rc.freeze_checking_source(author, data_root=drive, subject=rc.SUBJECT_INDEX)
+    first = _run(author, drive, source)
+    if bind:
+        assert _run(author, drive, source, operation="op-2", thread_id=first["thread_id"])["thread_id"] == "thread-1"
+    else:
+        with pytest.raises(ClaudexorUnavailable) as refused:
+            _run(author, drive, source, operation="op-2", thread_id=first["thread_id"])
+        assert refused.value.code == "thread_binding_unproven"
+    assert first["thread_id"] == "thread-1" and len(gateway.thread_requests) == 1
+    assert gateway.trust == [(str(author), read) for read in reads] and len(gateway.turn_requests) == len(reads)
+
+
+@pytest.mark.parametrize("change", ["legacy", "rebound", "garbled"])
+def test_a_turn_prepares_only_the_copy_its_checked_binding_names(author, tmp_path, fake_route,  # noqa: F811
+                                                                 monkeypatch, change):
+    """On a folder this installation made, a bound thread's own record proves its copy and the scope's trust is only
+    read before the seat lock; under it, the turn refreshes only the copy its marker records and its caller read: an
+    older-named copy beside it, a marker another writer rebound since, or a marker that is no object refuses typed
+    before any capture, refresh or send."""
+    FakeGateway.catalog_entry["accessProfilesSupported"] = ["readonly", "workspace_write", "full"]
+    gateway, drive = _SourceNamingThreads(True), tmp_path / "drive"
+    monkeypatch.setattr(claudexor_daemon, "ensure_owned_gateway", lambda: gateway)
+    (drive / "task_drives" / "task-1").mkdir(parents=True)
+    author = author.rename(drive / "task_drives" / "task-1" / "author")
+    source = rc.freeze_checking_source(author, data_root=drive, subject=rc.SUBJECT_INDEX)
+    first = _run(author, drive, source)
+    home = rc.seat_dir(drive, "task-1", "thread:plan_review:t1")
+    area, legacy, marker = home / "area.noindex", home / "area", json.loads((home / "checking.json").read_text())
+    expected = {**marker, "thread_id": "thread-2"} if change == "rebound" else [] if change == "garbled" else marker
+    if change == "legacy":  # the name `unindexed` prefers whenever it exists
+        legacy.mkdir()
+        (legacy / "f.txt").write_bytes(b"not this thread's copy\n")
+    elif change == "rebound":  # another writer, after session_checking read the marker and before its lock
+        read = gateway.ensure_full_access
+
+        def rebind(root, **kwargs):  # the trust read runs between the two
+            (home / "checking.json").write_text(json.dumps(expected), encoding="utf-8")
+            return read(root, **kwargs)
+        gateway.ensure_full_access = rebind
+    else:  # no thread can be named from it, so the caller supplies none
+        (home / "checking.json").write_text("[]", encoding="utf-8")
+    inode, paid = area.stat().st_ino, []
+    with pytest.raises(ReviewRouteUnavailable) as caught:
+        _run(author, drive, source, operation="op-2", thread_id="" if change == "garbled" else first["thread_id"],
+             dispatch_stamp=lambda: paid.append(True))
+    assert caught.value.code == "review_checking_copy_unavailable" and not paid
+    assert gateway.trust == [(str(author), True)] * 2  # each read before its lock, never granted
+    assert len(gateway.thread_requests) == len(gateway.turn_requests) == 1
+    assert json.loads((home / "checking.json").read_text()) == expected
+    assert not (rc.seat_dir(drive, "task-1", "op-2") / "checking.json").exists()
+    assert area.stat().st_ino == inode and (area / "reviewer-test.txt").read_bytes() == b"reviewer turn 1\n"
+    assert (area / rc.EVIDENCE_DIRNAME / "coverage.xml").read_bytes() == ThreadGateway.coverage(1)
+    assert change != "legacy" or (legacy / "f.txt").read_bytes() == b"not this thread's copy\n"
+
+
+@pytest.mark.parametrize("control", ["", "rebound", "denied"], ids=["continues", "rebound", "denied"])
+def test_a_plan_thread_made_on_the_system_repo_continues_on_a_body_candidate(
+    author, tmp_path, fake_route, monkeypatch, control,  # noqa: F811
+):
+    """A plan seat's thread made on the system repository is asked again after its task bound a body candidate: the
+    subject and its scope change, the thread and its checking copy stay. The thread's own record still binding that
+    copy proves the turn delegated, so the candidate (a folder this installation made) and the repository the thread
+    was made on are only read, neither granted; the copy is refreshed from the candidate and the same thread answers.
+    A record bound to another copy, or a denial written since on the first scope, refuses before any refresh or send."""
+    FakeGateway.catalog_entry["accessProfilesSupported"] = ["readonly", "workspace_write", "full"]
+    gateway, drive = _SourceNamingThreads(True), tmp_path / "drive"
+    monkeypatch.setattr(claudexor_daemon, "ensure_owned_gateway", lambda: gateway)
+    first = _run(author, drive, rc.freeze_checking_source(author, data_root=drive, subject=rc.SUBJECT_INDEX))
+    area = rc.seat_dir(drive, "task-1", "thread:plan_review:t1") / "area.noindex"
+    candidate = drive / "task_drives" / "task-1" / "candidate"  # the body candidate this task bound since
+    candidate.parent.mkdir(parents=True, exist_ok=True)
+    _git(tmp_path, "clone", "-q", str(author), str(candidate))
+    (candidate / "f.txt").write_bytes(b"B staged\n")
+    _git(candidate, "add", "f.txt")
+    source = rc.freeze_checking_source(candidate, data_root=drive, subject=rc.SUBJECT_INDEX)
+    gateway.expected_subject = b"B staged\n"
+    if control == "rebound":  # the engine's record now binds another copy
+        gateway.thread["workspaceRoot"] = str(tmp_path / "another-copy")
+    elif control == "denied":
+        read = gateway.ensure_full_access
+
+        def denied_on_the_first_scope(root, *, temporary=False):
+            read(root, temporary=temporary)
+            if root == str(author):
+                raise ClaudexorUnavailable("trust_full_access_required", "denied since", status_code=403)
+            return {"allowFullAccess": True}
+        gateway.ensure_full_access = denied_on_the_first_scope
+    reads = [] if control == "rebound" else [(str(candidate), True), (str(author), True)]
+    if control:
+        with pytest.raises(ClaudexorUnavailable) as refused:
+            _run(candidate, drive, source, operation="op-2", thread_id=first["thread_id"])
+        code = {"rebound": "thread_binding_unproven", "denied": "trust_full_access_required"}[control]
+        assert refused.value.code == code
+        assert len(gateway.turn_requests) == 1 and (area / "f.txt").read_bytes() == b"A staged\n"  # nothing refreshed
+    else:
+        second = _run(candidate, drive, source, operation="op-2", thread_id=first["thread_id"])
+        assert (second["thread_id"], second["turn_id"]) == ("thread-1", "turn-2") and len(gateway.turn_requests) == 2
+        _assert_coverage(second["checking_evidence"], ThreadGateway.coverage(2))
+        assert (area / "f.txt").read_bytes() == b"B staged\n"  # the same copy, refreshed from the candidate
+    assert gateway.trust == [(str(author), False), *reads]  # the system repo's grant when the thread began, then reads
+    assert len(gateway.thread_requests) == 1 and gateway.thread_requests[0]["scope"]["root"] == str(author)

@@ -59,7 +59,7 @@ from ouroboros.deadline_utils import (
 from ouroboros.config import get_finalization_grace_sec
 from ouroboros.review_session_custody import (
     checkpoint_pending_invocation, failed_start_seat_evidence, settle_unbound_review_start,
-    recover_review_start,
+    recover_review_start, read_continuation_denial,
     recorded_review_shape,
     review_recovery_facts, review_start_submission, rejoin_recorded_review,
     continuation_send_source, refuse_budget_pausing_send, paused_review_launch, prepare_live_review_reader,
@@ -741,6 +741,7 @@ def run_delegated_review_session(*, prompt: str, root: str, custody_drive: Any,
             seat_engine, gateway = seat_gateway(None, root, getattr(route, "engine", ""), custody_drive)
         if recovering and not run_id and (unproven := custody.replay_store_unproven(record, getattr(gateway, "store_identity", ""))):
             raise ReviewRouteUnavailable(f"{unproven}; the review start was not re-sent", code="invocation_store_unproven")
+        read_continuation_denial(invocation, custody_drive, gateway, record, run_id)  # a pending START's next send
         if use_thread and shape.investigation and not run_id:
             from ouroboros.review_thread_continuity import require_delegated_review_threads
             require_delegated_review_threads(gateway)
@@ -773,7 +774,6 @@ def run_delegated_review_session(*, prompt: str, root: str, custody_drive: Any,
                     gateway, custody, thread_id or checking.get("thread_id", ""), route=route, root=root,
                     workspace_root=checking.get("thread_root", ""), ephemeral=ephemeral,
                     surface=surface, slot_id=slot_id, task_id=task_id, access=shape.access)
-                persistent = True
                 if shape.investigation:
                     bind_checking_thread(custody_drive, task_id, f"{surface}:{slot_id}", thread_id)
             run_request = prepare_review_session_request(
@@ -800,7 +800,7 @@ def run_delegated_review_session(*, prompt: str, root: str, custody_drive: Any,
                     run_id="", task_id=task_id, idempotency_key=key, invocation_id=invocation_id,
                     operation_id=str(invocation.operation_id or ""), max_seconds=seconds, request=run_request,
                     project_id=project_id, project_owned=bool(project_id) and not existing_project,
-                    **({"project_persistent": persistent} if registration_resolution is not None else {}),
+                    **({"project_persistent": use_thread or persistent} if registration_resolution is not None else {}),
                     route=route.route_id, surface=surface, slot_id=slot_id,
                     **store_facts({"handshake_store_id": getattr(gateway, "store_identity", ""), "store_identity_unproven": True}),
                     root_task_id=root_task_id, parent_task_id=parent_task_id,  # #112: recovery replays the row's lineage

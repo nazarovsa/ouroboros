@@ -1204,19 +1204,15 @@ def stopped_review_start(root: Any, *, task_id: str, root_task_id: str, surface:
 
 
 def _observe_delegated_review(root: Any, request: Any, slot: Any, row: dict, operation_id: str,
-                              *, controller_known: bool = True, usage_ctx: Any = None, lookup_only: Any = None,
+                              *, controller_known: bool = True, usage_ctx: Any = None, lookup_only: Any = None, held_refusal: Any = None,
                               prompt_ref: Optional[dict] = None, raise_source_busy: bool = False) -> Tuple[Any, str]:
-    """Attach-only reading of a delegated reviewer whose worker is gone.
-
-    Only a terminal run read, or the daemon's definite refusal, settles the row.
-    A missing start request is not proof of no send (the custody history can be
-    incomplete); with an unknown controller nothing short of a terminal read
-    settles it, because that controller may still be binding its run. A seat it
-    leaves open says the bare ``service_gap`` its own verified start recorded; a fenced replay keeps its lookup-only cause.
-    """
+    """Attach only: settle a terminal run or definite refusal; absence proves no non-send.
+    A controller that may still bind its run keeps custody. Pending rows keep the verified
+    start's service gap or the replay's lookup-only cause."""
     from ouroboros.review_custody import _frozen_actor
     from ouroboros.review_dispatch import (
         invocation_mismatch, recorded_binding_conflicts, recorded_invocation_tokens, review_operation_binding)
+    from ouroboros.review_session_custody import start_is_unsent
     from ouroboros.review_session_usage import bound_run_pending, join_service_gap
 
     if recorded_binding_conflicts(row.get("recovery_binding"), review_operation_binding(request, slot, operation_id)):
@@ -1224,19 +1220,18 @@ def _observe_delegated_review(root: Any, request: Any, slot: Any, row: dict, ope
                           reason="The recorded review assignment binding is inconsistent."), UNAVAILABLE
     record = _invocation_for_operation(root, slot, operation_id, row)
     if record is not None and record.get("state") == "legacy_gap":
-        actor = _row_actor(slot, operation_id, row, state="custody_lost", reason=(
+        actor = _frozen_actor(row, slot) if not controller_known else _row_actor(slot, operation_id, row, state="custody_lost", reason=(
             f"Legacy invocation custody is incomplete (legacy_gap: {record['reason']}); "
             "it cannot prove nothing was sent, so the reviewer is never re-sent."))
-        if not controller_known:
-            actor = _frozen_actor(row, slot)
         actor.failure_code = "review_custody_legacy_gap"
         actor.usage["custody_state"] = "legacy_gap"
         return actor, UNAVAILABLE if controller_known else DEFERRED
+    tokens = recorded_invocation_tokens(row)
     if record is not None:
         expected = {"task_id": request.task_id, "surface": request.surface, "slot_id": slot.slot_id,
                     "operation_id": operation_id,
                     "root_task_id": (request.reconciliation_identity or {}).get("root_task_id") or request.task_id}
-        if invocation_mismatch(record, expected, recorded_invocation_tokens(row)):
+        if invocation_mismatch(record, expected, tokens):
             return _row_actor(slot, operation_id, row, state="custody_lost",
                               reason="The recorded delegated invocation belongs to another operation."), UNAVAILABLE
     # What this seat's own verified start recorded of its failed preparation; a start the daemon refused says nothing.
@@ -1255,11 +1250,14 @@ def _observe_delegated_review(root: Any, request: Any, slot: Any, row: dict, ope
     if record.get("state") == "failed_definite":
         return _row_actor(slot, operation_id, row, state="not_dispatched",
                           reason="The daemon definitively refused this reviewer's start."), NEVER_DISPATCHED
+    if (request.surface == "plan_review" and row.get("superseded_operation_ids") and len(tokens) == 1 and not lookup_only
+            and start_is_unsent(record) and isinstance(record.get("request"), dict) and record["request"]):
+        return held_refusal or _row_actor(slot, operation_id, row, state="in_flight", reason="This Plan continuation has not been sent."), DEFERRED
     actor = lookup_only or _row_actor(slot, operation_id, row, state="custody_lost", reason=(
         "A start was requested but no run was ever bound to it; its outcome stays unknown and it is never re-posted."))
     actor.operation_state = "custody_lost"  # no worker to wait for; final collection can still close this as unknown
     # Only the seat's own token and the retained exact body let its review's collection replay it.
-    if (lookup_only or recorded_invocation_tokens(row)) and isinstance(record.get("request"), dict) and record["request"]:
+    if (lookup_only or tokens) and isinstance(record.get("request"), dict) and record["request"]:
         actor.usage["custody_state"] = START_UNBOUND
     return join_service_gap(actor, gap), UNAVAILABLE
 
@@ -1471,6 +1469,7 @@ def _collect_pending_row(root: Any, request: Any, slot: Any, row: dict, usage_ct
     from ouroboros.evidence_packs import EvidenceCorrupt
     from ouroboros.review_custody import _ACTIVE, _ACTIVE_LOCK, _attempt_key, _frozen_actor
     from ouroboros.review_dispatch import recorded_review_slot
+    from ouroboros.review_records import actor_held_before_send
     from ouroboros.review_session_custody import REVIEW_START_LOOKUP_ONLY
 
     operation_id = str(row.get("operation_id") or "")
@@ -1520,11 +1519,12 @@ def _collect_pending_row(root: Any, request: Any, slot: Any, row: dict, usage_ct
                 else (unread_outcome_actor(slot, operation_id, row, unread), UNAVAILABLE))
     # An owed earlier answer or a fenced replay can be observed while the earlier controller lives.
     earlier_pending |= bool(recovered and (recovered.usage or {}).get("earlier_answer_read_pending"))
-    lookup_only = recovered if getattr(recovered, "failure_code", "") == REVIEW_START_LOOKUP_ONLY else None
+    lookup_only = recovered if recovered and (recovered.failure_code == REVIEW_START_LOOKUP_ONLY
+                                             or (recovered.usage or {}).get("custody_state") == START_UNBOUND) else None
     if earlier_pending or lookup_only or (state != "alive" and str(getattr(slot.route, "value", slot.route) or "") == "agent_session"):
         return _observe_delegated_review(root, request, slot, row, operation_id, lookup_only=lookup_only, prompt_ref=prompt_ref,
-                                         controller_known=earlier_pending or state != "unknown", usage_ctx=usage_ctx,
-                                         raise_source_busy=raise_source_busy)
+                                         controller_known=earlier_pending or state != "unknown", usage_ctx=usage_ctx, raise_source_busy=raise_source_busy,
+                                         **({"held_refusal": recovered} if actor_held_before_send(recovered) else {}))
     if state in {"alive", "unknown"}:
         return _frozen_actor(row, slot), DEFERRED  # another process owns or may own this worker
     return _row_actor(slot, operation_id, row, state="custody_lost", reason=(
