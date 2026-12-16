@@ -1,0 +1,115 @@
+name: Native Codex reasoning mode verification
+"on":
+  push:
+    branches: ['qa/codex-persistent-71790c8fbbab1169700073827c8117584a663e87']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'razzant/ouroboros'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    env:
+      PRODUCT: '985093dfd96a87760761240f52ee28c2f89100c8'
+      BASE: 'c6964d7224047b80bf5e4454d42cd6a39a7faad6'
+      TREE: '71790c8fbbab1169700073827c8117584a663e87'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify transport and select the reviewed product
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$GITHUB_EVENT_NAME" == push ]]
+          [[ "$GITHUB_REF" == "refs/heads/qa/codex-persistent-$TREE" ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$PRODUCT" =~ ^[0-9a-f]{40}$ && "$BASE" =~ ^[0-9a-f]{40}$ && "$TREE" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$(git rev-list --parents -n 1 HEAD)" == "$GITHUB_SHA $PRODUCT" ]]
+          [[ "$(git diff --no-renames --name-status "$PRODUCT" HEAD)" == $'A\t.github/workflows/qa-native-reasoning.yml' ]]
+          git switch --detach "$PRODUCT"
+          [[ "$(git rev-parse 'HEAD^{tree}')" == "$TREE" && "$(git write-tree)" == "$TREE" ]]
+          [[ -z "$(git status --porcelain)" ]]
+          printf 'Testing %s %s\n' "$PRODUCT" "$TREE"
+      - uses: ./.github/actions/setup-python-env
+        with:
+          install-project: 'false'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - name: Run affected delegation and protocol witnesses
+        run: |
+          set -euo pipefail
+          python -m pytest -p no:cacheprovider --tb=short \
+            tests/test_{delegate_persistent,delegate_accepted_lookup,builtin_refusal_results,external_work_order_owner_words}.py \
+            tests/test_{delegate_documents,delegate_documents_admission,delegate_input_files,delegate_input_files_admission}.py \
+            tests/test_first_input_selection_{scheduling,wire,delegate}.py \
+            tests/test_{delegate_request_storage,delegate_plural,delegate_inspection,delegate_recovery}.py \
+            tests/test_{configured_session_prestart,delegated_start_contention,start_refusal_fate,delegate_store_identity}.py \
+            tests/test_{delegated_run_custody,delegate_terminal_receipt_merge}.py \
+            tests/test_{custody_keyed_readers,delegate_retry_replay,delegate_pending_recovery,delegate_continuation,delegate_continuation_sources,continuation_access_inheritance}.py \
+            tests/test_{delegate_plan,delegate_plan_promotion,delegate_plan_edges,delegate_plan_scheduling,delegated_start_resume,delegated_start_admission}.py \
+            tests/test_{tool_api_v2_public_surface,openai_chat_custom_contract,tool_description_leads,tool_description_schemas,delegate_progress_text}.py \
+            tests/test_{tool_capabilities,subagent_role_texts,doc_context}.py \
+            tests/test_{agent_effort,effort_range,effort_resolution_evidence,scheduled_effort_intent,available_subagents_runtime,available_subagents_runtime_review_fixes}.py \
+            tests/test_{directory_execution_options,investigation_start_roots,remote_folder_copy,tool_connections}.py \
+            tests/test_{delegate_processing_options,processing_call_tiers}.py \
+            tests/test_{acting_subagents,subagent_surface_descriptions,delegated_subagent_transport,delegated_access_choices}.py
+      - name: Check architecture and floor tests
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$PRODUCT" && "$(git write-tree)" == "$TREE" ]]
+          git cat-file -e "$BASE^{commit}"
+          git merge-base --is-ancestor "$BASE" "$PRODUCT"
+          python -m ruff check --select F ouroboros/ tests/test_delegate_persistent.py tests/test_custody_keyed_readers.py
+          python -m pytest -p no:cacheprovider --tb=short \
+            tests/test_{contracts,gateway_parity,packaging_sync,process_custody,hermetic_data_root,preflight_process_containment,smoke,safety_policy,generated_inventories}.py \
+            tests/test_{docs_sync,domain_manifest,domain_report,architecture_facts,nano_reference_capacity,reference_book_pack_assembly,review_governance_delivery,review_session_scope_wiring,two_part_brief}.py
+          (cd web && node --test --test-concurrency=2 tests/{chat_preview,consciousness_settings,host_notice_text,reason_detail,window_chrome_script,wire_contract}.test.js)
+      - name: Check product size and all three first requests
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$PRODUCT" && "$(git write-tree)" == "$TREE" ]]
+          git merge-base --is-ancestor "$BASE" "$PRODUCT"
+          env -u GITHUB_EVENT_NAME OURO_SIZE_RATCHET_BASE_REF="$BASE" OURO_BOOK_GROWTH_MODE=block \
+            python -m pytest -o addopts= -q -rs --tb=short -p no:cacheprovider -m size_ratchet tests/ --junitxml="$RUNNER_TEMP/product-size.xml"
+          python -I - "$RUNNER_TEMP/product-size.xml" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          cases = ET.parse(sys.argv[1]).findall('.//testcase')
+          required = {
+              'test_no_oversized_modules', 'test_size_ratchet_manifest_matches_live_tree',
+              'test_size_ratchet_transition_against_explicit_base', 'test_no_extremely_oversized_functions',
+              'test_checked_in_manifest_generator_check_is_exact', 'test_a_change_does_not_grow_the_body_map',
+              'test_every_book_chapter_fits_one_default_read', 'test_a_change_does_not_grow_bible_or_the_prompts',
+              'test_a_change_does_not_grow_first_request_low_max', 'test_a_change_does_not_grow_first_request_nano',
+              'test_first_request_ratchet_is_symmetric_across_git_and_archive_and_includes_connections',
+          }
+          passed = set()
+          for c in cases:
+              assert c.find('error') is None and c.find('failure') is None, c.attrib
+              if c.find('skipped') is not None:
+                  # Pytest records this unrelated module's collection skip before filtering by marker on 3.10.
+                  print('Collection skip:', c.attrib)
+                  assert 'test_win_hosting_passkeys' in c.attrib.get('name', '') and sys.version_info < (3, 11)
+              else:
+                  passed.add(c.attrib['name'])
+          assert required <= passed, required - passed
+          print('Size tests passed:', sorted(passed))
+          PY
+      - name: Confirm product identity
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$PRODUCT" && "$(git write-tree)" == "$TREE" ]]
+          git diff --exit-code
+          git diff --cached --exit-code
