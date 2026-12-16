@@ -1,0 +1,245 @@
+name: Temporary scope qualification (772)
+on:
+  push:
+    branches: [qa/temporary-scope-check-772]
+    paths: ['.github/workflows/temp-scope-check.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select the code commit, not the workflow commit
+        run: |
+          test "$(git rev-list --parents -n 1 "$GITHUB_SHA" | wc -w)" -eq 2
+          target=$(git rev-parse --verify "$GITHUB_SHA^1")
+          base=$(git rev-parse --verify "$target^1")
+          tree=$(git rev-parse --verify "$target^{tree}")
+          test "$tree" = '4b54e6d4569974adb3c3eaafc19129461ebbeaf3'
+          test "$base" = '4049ff9e4fa72cda52a88edb99f912f3d7ecf5a5'
+          test "$(git diff --name-status "$target" "$GITHUB_SHA")" = \
+            $'A\t.github/workflows/temp-scope-check.yml'
+          test "$(git rev-parse --is-shallow-repository)" = false
+          git switch --detach "$target"
+          test -z "$(git status --porcelain)"
+          git diff --check "$base" "$target"
+          printf 'TARGET=%s\nOURO_SIZE_RATCHET_BASE_REF=%s\n' "$target" "$base" >> "$GITHUB_ENV"
+          printf 'Candidate: %s\nTree: %s\nBase: %s\n' "$target" "$tree" "$base"
+
+      - uses: ./.github/actions/setup-python-env
+        with:
+          interpreter: shipped
+
+      - name: Lint, structure, focused behavior and paired control
+        env:
+          OURO_BOOK_GROWTH_MODE: block
+        run: |
+          set -euo pipefail
+          raw="$RUNNER_TEMP/qualification-772-raw"
+          mkdir -p "$raw"
+          clean() { test -z "$(git status --porcelain)"; }
+          run_tests() {
+            local name=$1 rc=0
+            shift
+            "$@" --junitxml="$raw/$name.xml" > "$raw/$name.log" 2>&1 || rc=$?
+            printf '%s\n' "$rc" > "$raw/$name.exit"
+            clean
+          }
+          p=(python -m pytest -q -n 0 --tb=short --show-capture=no)
+          clean
+          test "$(git rev-parse HEAD)" = "$TARGET"
+          rc=0
+          python -m ruff check . --select F || rc=$?
+          printf '%s\n' "$rc" > "$raw/ruff.exit"
+          rc=0
+          python scripts/check_domains.py || rc=$?
+          printf '%s\n' "$rc" > "$raw/domains.exit"
+
+          # This is an explicit one-commit comparison, not a multi-commit push check.
+          run_tests size env -u GITHUB_EVENT_NAME "${p[@]}" -o addopts= -m size_ratchet \
+            tests/test_smoke.py tests/test_repo_health_smoke.py tests/test_reference_book_budgets.py
+          run_tests structure "${p[@]}" \
+            tests/test_docs_sync.py tests/test_domain_manifest.py tests/test_domain_report.py \
+            tests/test_architecture_facts.py tests/test_generated_inventories.py \
+            tests/test_reference_book_validation.py tests/test_reference_book_pack_assembly.py \
+            tests/test_nano_reference_capacity.py tests/test_review_governance_delivery.py \
+            tests/test_review_session_scope_wiring.py tests/test_two_part_brief.py \
+            tests/test_no_core_a2a_telegram_imports.py
+
+          lost=test_a_lost_full_start_is_read_again_only_before_its_replay_may_re_send
+          plan=test_a_promoted_plan_on_a_registered_copy_is_read_only_at_its_snapshot
+          held=test_a_full_plan_choice_held_by_a_trust_denial_stays_pending_through_a_read_and_is_sent_once_when_allowed
+          refused=test_folderless_plan_refuses_copy_promotion_before_full_access
+          run_tests focused "${p[@]}" -k "not $lost and not $plan and not $refused" \
+            tests/test_claudexor_full_access.py tests/test_delegate_ephemeral_registration.py \
+            tests/test_investigation_start_roots.py tests/test_temporary_scope_trust.py \
+            tests/test_result_review.py tests/test_review_session_rights.py \
+            tests/test_review_thread_checking.py tests/test_delegate_retry_replay.py \
+            tests/test_delegate_plural_recovery.py tests/test_delegated_directory.py
+
+          run_tests delegate-plan "${p[@]}" \
+            tests/test_delegate_plan.py tests/test_delegate_plan_edges.py \
+            tests/test_delegate_plan_promotion.py tests/test_delegate_plan_scheduling.py
+
+          run_tests plan-fixtures "${p[@]}" \
+            "tests/test_temporary_scope_trust.py::${refused}[folderless]" \
+            tests/test_delegate_documents.py::test_bootstrap_carries_only_the_saved_first_start_selection \
+            tests/test_delegate_input_files.py::test_bootstrap_hands_the_schedule_receipt_to_the_first_start_only \
+            tests/test_delegate_input_files.py::test_an_empty_plan_continuation_restates_its_new_selection_outside_the_threads_folder \
+            tests/test_delegate_input_files.py::test_plan_turns_stage_nothing_and_keep_their_threads_folder_and_registration \
+            tests/test_delegate_input_files.py::test_a_folderless_turn_whose_thread_record_names_no_folder_is_refused_before_anything \
+            tests/test_delegate_accepted_lookup.py::test_a_start_found_by_its_key_says_when_it_is_an_evidence_only_investigation
+
+          siblings=test_a_siblings_completion_observes_the_released_unsent_choice
+          run_tests plan-council "${p[@]}" -k "not $held and not $siblings" \
+            tests/test_plan_explicit_continuation.py tests/test_plan_collection_index.py
+          run_tests plan-held-siblings "${p[@]}" \
+            "tests/test_plan_explicit_continuation.py::${siblings}[counted]" \
+            "tests/test_plan_explicit_continuation.py::${siblings}[adviser]"
+          run_tests review-settlement-neighbors "${p[@]}" \
+            tests/test_plan_task_tool.py::test_pending_seats_settle_from_the_custody_hook_and_wake_the_mailbox \
+            tests/test_reviewer_panel_r3.py::test_later_adviser_callback_retries_only_an_undelivered_completion \
+            tests/test_late_review_marks.py::test_while_its_author_runs_the_asks_settled_frame_reaches_its_mailbox_and_nothing_stays_in_view \
+            tests/test_plan_evidence_custody.py::test_packet_council_can_pack_before_a_late_producer_publishes \
+            tests/test_review_released_unresolved.py
+          run_tests choice-readers "${p[@]}" \
+            tests/test_plan_organ_03_port.py \
+            tests/test_review_operation_collection.py \
+            tests/test_review_strict_model.py \
+            tests/test_reviewer_panel_r3.py::test_a_council_displaced_between_its_read_and_its_locked_claim_claims_nothing \
+            tests/test_reviewer_panel_r3.py::test_a_claim_or_release_finding_nothing_of_its_dispatch_writes_nothing \
+            tests/test_reviewer_panel_r3.py::test_a_siblings_copy_finding_its_ask_displaced_ends_the_callback_before_any_fallback_frame \
+            tests/test_reviewer_panel_r3.py::test_a_reply_reference_write_observing_a_displaced_ask_does_not_send_a_fallback_frame
+          run_tests review-continue "${p[@]}" tests/test_review_explicit_continuation.py
+          run_tests checkout-lookup "${p[@]}" \
+            'tests/test_review_unbound_start_rejoin.py::test_a_damaged_checkout_only_looks_up_the_original_start_even_after_a_miss[change]'
+
+
+          run_tests review-readers "${p[@]}" \
+            tests/test_review_continue_separate_drive.py::test_a_successor_start_is_sent_once_under_its_own_token \
+            tests/test_review_continuation_author_bounds.py::test_cold_successor_after_predecessor_handoff_never_reposts_but_preserves_accepted_lookup
+
+          run_tests remote-copy "${p[@]}" \
+            tests/test_remote_engines.py::test_a_staged_start_sends_the_private_copy_and_its_inputs_and_the_result_comes_home
+          run_tests remote-declared "${p[@]}" \
+            tests/test_remote_engines.py::test_a_declared_remote_workspace_works_there_and_reports_its_remote_effects
+
+          run_tests remote-result "${p[@]}" \
+            tests/test_remote_review_seats.py::test_a_writable_result_seat_checks_its_staged_copy_with_the_exact_copies_beside_it \
+            tests/test_remote_review_seats.py::test_result_wave_opens_paged_inputs_at_the_posted_paths_and_rejoins \
+            tests/test_remote_review_seats.py::test_a_writable_seat_of_a_folderless_result_is_refused_typed_before_anything_is_staged
+
+          pair=()
+          for id in denied accepted store; do pair+=("tests/test_temporary_scope_trust.py::$lost[$id]"); done
+          for id in copy folder owner; do pair+=("tests/test_temporary_scope_trust.py::$plan[$id]"); done
+          for id in refusal barrier unknown lost-response lookup outcome-read-eio outcome-read-eio-before-publication; do pair+=("tests/test_plan_explicit_continuation.py::$held[$id]"); done
+          run_tests pair-after "${p[@]}" "${pair[@]}"
+
+          # These two reviewed blobs differ only by the replay-denial addition.
+          carrier=ouroboros/delegate_start_claims.py
+          base=$OURO_SIZE_RATCHET_BASE_REF
+          test "$(git rev-parse --verify "$base:$carrier")" = '2b492b77fd8f54a4240e6841b8936881b0c8d380'
+          test "$(git rev-parse --verify "$TARGET:$carrier")" = '7095f7bccc2200bc550bf6dea9577432bc82fabc'
+          git restore --source="$base" --staged --worktree -- "$carrier"
+          git -c core.hooksPath=/dev/null -c user.name=CI -c user.email=ci@example.invalid \
+            commit --no-gpg-sign -qm 'Local negative control for #772'
+          test "$(git rev-parse HEAD^1)" = "$TARGET"
+          test "$(git diff --name-only "$TARGET" HEAD)" = "$carrier"
+          test "$(git rev-parse "HEAD:$carrier")" = "$(git rev-parse "$base:$carrier")"
+          clean
+          printf 'Control: %s\n' "$(git rev-parse HEAD)"
+          run_tests pair-before "${p[@]}" "${pair[@]}"
+          git switch --detach "$TARGET"
+          clean
+
+      - name: Verify counts and export redacted JUnit
+        if: ${{ !cancelled() }}
+        run: |
+          python - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          temp = Path(os.environ["RUNNER_TEMP"])
+          raw = temp / "qualification-772-raw"
+          out = temp / "qualification-772"
+          out.mkdir(exist_ok=True)
+          errors = []
+          sizes = {"size": 11, "structure": None, "focused": None,
+                   "delegate-plan": None, "plan-fixtures": 9, "plan-council": None,
+                   "plan-held-siblings": 2, "review-settlement-neighbors": 8,
+                   "choice-readers": None, "review-continue": None, "checkout-lookup": 1,
+                   "review-readers": 9, "remote-copy": 1, "remote-declared": 1,
+                   "remote-result": 4, "pair-after": 13, "pair-before": 13}
+          red_names = {
+              "test_a_lost_full_start_is_read_again_only_before_its_replay_may_re_send[denied]",
+              "test_a_promoted_plan_on_a_registered_copy_is_read_only_at_its_snapshot[copy]",
+          }
+          for label in ("ruff", "domains"):
+              path = raw / f"{label}.exit"
+              if not path.is_file() or path.read_text().strip() != "0":
+                  errors.append(f"{label}: missing or nonzero exit")
+
+          pair_ids = {}
+          for label, count in sizes.items():
+              control = label == "pair-before"
+              try:
+                  rc = int((raw / f"{label}.exit").read_text())
+                  cases = ET.parse(raw / f"{label}.xml").findall(".//testcase")
+              except (OSError, ValueError, ET.ParseError):
+                  errors.append(f"{label}: missing or invalid receipt")
+                  continue
+              suite = ET.Element("testsuite", name=label, tests=str(len(cases)))
+              failures, skips, broken, witnesses = set(), 0, 0, set()
+              ids = set()
+              for case in cases:
+                  ident = (case.attrib["classname"], case.attrib["name"])
+                  ids.add(ident)
+                  leaf = ET.SubElement(suite, "testcase", classname=ident[0], name=ident[1])
+                  for state in ("failure", "error", "skipped"):
+                      record = case.find(state)
+                      if record is not None:
+                          ET.SubElement(leaf, state)
+                          if state == "failure":
+                              failures.add(ident[1])
+                              if "assert p.engine.calls == sent" in (record.text or ""):
+                                  witnesses.add(ident[1])
+                          elif state == "error":
+                              broken += 1
+                          else:
+                              skips += 1
+              suite.attrib.update(failures=str(len(failures)), errors=str(broken), skipped=str(skips))
+              ET.ElementTree(suite).write(out / f"{label}.xml", encoding="utf-8", xml_declaration=True)
+              print(f"{label}: exit={rc} cases={len(cases)} failures={len(failures)} errors={broken} skips={skips}")
+              if label.startswith("pair-"):
+                  pair_ids[label] = ids
+              if (rc != int(control) or broken or skips or not cases or len(ids) != len(cases)
+                      or (count is not None and len(cases) != count)
+                      or failures != (red_names if control else set()) or (control and witnesses != red_names)):
+                  errors.append(f"{label}: unexpected test outcome")
+          if pair_ids.get("pair-after") != pair_ids.get("pair-before"):
+              errors.append("pair: not the same test nodes")
+          if errors:
+              raise SystemExit("\n".join(errors))
+          PY
+
+      - name: Retain redacted test evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: qualification-772-junit
+          path: ${{ runner.temp }}/qualification-772/*.xml
+          if-no-files-found: error
+          retention-days: 7
