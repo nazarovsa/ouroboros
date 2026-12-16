@@ -200,6 +200,39 @@ def test_architecture_impact_reads_only_admitted_work_book_sources(env, monkeypa
     assert "frozen-contract row(s) affected" not in refused + unavailable + partial
 
 
+@pytest.mark.parametrize("managed", [False, pytest.param(True, marks=posix_host)], ids=["native", "managed"])
+def test_cached_patch_observation_borrows_work_objects_without_forwarding_service_alternates(env, monkeypatch, managed):
+    from ouroboros.tools.patch_staging import observed_index
+
+    suffix = ":\n" if os.name != "nt" else ""  # a list delimiter and newline are literal pathname bytes
+    repo = _work_repo(env.work / ("repo ; space" + suffix), {"a.txt": "before\n"})
+    _git(repo, "config", "core.autocrlf", "false")
+    (repo / "a.txt").write_bytes(b"before\n")
+    _git(repo, "add", "--", "a.txt")
+    _git(repo, "commit", "-qm", "LF fixture", "--allow-empty")
+    (repo / "a.txt").write_bytes(b"after\n")
+    patch = _git(repo, "--no-optional-locks", "diff", "--full-index")
+    index = repo / ".git" / "index"
+    before = index.read_bytes()
+    if managed:
+        foreign = env.root / "service-only-objects"
+        foreign.mkdir()
+        monkeypatch.setenv("GIT_ALTERNATE_OBJECT_DIRECTORIES", str(foreign))
+        docker = _managed(env, monkeypatch, staging_root=str(env.work / "staging"))
+    with service_effects_on(env.work, allowed_opens=(str(env.work),)) as seen:
+        with observed_index(repo, private_objects=True) as git:
+            git("read-tree", "HEAD")
+            assert git("show", ":a.txt").rstrip() == b"before"
+            git("apply", "--cached", "--3way", "-", stdin=patch)
+            assert git("show", ":a.txt").rstrip() == b"after"
+            oid = git("rev-parse", ":a.txt").decode("ascii").strip()
+    assert index.read_bytes() == before and (repo / "a.txt").read_bytes() == b"after\n"
+    assert not (repo / ".git" / "objects" / oid[:2] / oid[2:]).exists()
+    if managed:
+        assert seen == [] and attached(docker, "--cached") and not docker.records()
+        assert all(str(foreign) not in str(call) for call in docker.calls())
+
+
 @posix_host
 def test_a_work_root_swapped_for_a_link_reaches_nothing_of_the_service(env, monkeypatch):
     """The employee makes the workspace's folder a link to a service folder after the task began. Which domain an

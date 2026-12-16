@@ -8,7 +8,9 @@ from contextvars import ContextVar
 import os
 from pathlib import Path
 import re
-from typing import Callable, Dict, Iterable, Iterator, Optional, Sequence, Union
+import stat
+import subprocess
+from typing import Callable, Dict, Iterable, Iterator, Mapping, Optional, Sequence, Union
 
 from ouroboros import argv_budget
 from ouroboros.git_selection import read_git_marker
@@ -26,6 +28,17 @@ def local_git_objects(*, enabled: bool = True) -> Iterator[None]:
         yield
     finally:
         _local_objects_only.reset(token)
+
+
+def dispatch_basis(root, head, tree, inventory, git):
+    """Snapshot and index agreement with HEAD, or with a positively empty unborn source."""
+    if head:
+        return (tree == git(root, "rev-parse", f"{head}^{{tree}}").stdout.strip(),
+                git(root, "diff-index", "--cached", "--quiet", head, "--", check=False).returncode == 0)
+    from ouroboros.workspace_preflight import git_head_basis
+
+    empty = not inventory and git_head_basis(root)[1] == "unborn"
+    return empty, empty and not git(root, "ls-files", "--stage", "-z").stdout
 
 
 def git_output_line(raw: bytes) -> str:
@@ -149,6 +162,7 @@ def host_git_env(env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     return result
 
 
+
 def merge_head_record(repo: Path, raw_path: bytes) -> str:
     """One full object ID, or '' only for a missing MERGE_HEAD at Git's reported path."""
     if not raw_path.endswith(b"\n"):
@@ -195,3 +209,94 @@ def unhide_live_entries(git: Callable[..., bytes], present: Callable[[str], bool
             git("update-index", "-z", option, "--stdin",
                 stdin=b"".join(path.encode("utf-8", errors="surrogateescape") + b"\0" for path in paths))
     return absent
+
+
+class RawProofError(OSError):
+    """The selected raw comparison could not be read; never a verdict of equality or change."""
+
+    def __init__(self, detail: str, paths: Iterable[str]) -> None:
+        super().__init__(detail)
+        self.paths = sorted(paths)
+
+
+def _raw_regular_candidates(output: bytes, wanted: set[str]) -> Dict[str, tuple[bytes, bytes]]:
+    fields = output.split(b"\0")
+    entries, unmerged = {}, set()
+    for meta, raw in zip(fields[0::2], fields[1::2]):
+        path = raw.decode("utf-8", "surrogateescape")
+        if path not in wanted:
+            continue
+        old, new, oid, _, status = meta[1:].split()
+        if status == b"U":  # diff-files may ALSO report a stage-2 file as M
+            unmerged.add(path)
+        elif status == b"M" and old == new and old in (b"100644", b"100755"):
+            entries[path] = (old, oid)
+    return {path: entry for path, entry in entries.items() if path not in unmerged}
+
+
+def _hash_path_line(path: str) -> bytes:
+    # hash-object --stdin-paths takes line records with Git's C quoting, not NUL or shell quoting.
+    return b'"' + b"".join(b"\\%03o" % c if c < 32 or c in b'"\\\x7f' else bytes((c,))
+                           for c in path.encode("utf-8", "surrogateescape")) + b'"\n'
+
+
+def _regular_stamp(lstat: Callable[[str], os.stat_result], path: str, *, symlinks=False) -> tuple:
+    try:
+        info = lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return ()
+    if not (stat.S_ISREG(info.st_mode) or symlinks and stat.S_ISLNK(info.st_mode)):
+        return ()
+    return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def raw_blob_ids(git: Callable[..., bytes], paths: Iterable[str]) -> Dict[str, bytes]:
+    """Hash the named regular files without filters or object writes, in one literal batch."""
+    names = list(paths)
+    if not names:
+        return {}
+    blobs = git("hash-object", "--no-filters", "--stdin-paths", stdin=b"".join(map(_hash_path_line, names))).splitlines()
+    if len(blobs) != len(names) or any(len(oid) not in (40, 64) or oid.strip(b"0123456789abcdef") for oid in blobs):
+        raise ValueError("Git did not return one raw blob ID per selected file")
+    return dict(zip(names, blobs))
+
+
+def raw_unchanged_paths(git: Callable[..., bytes], lstat: Callable[[str], os.stat_result],
+                        base: Union[str, Mapping[str, tuple[bytes, bytes]]], candidates: Iterable[str], *,
+                        whole_tree: bool = False, base_sizes: Mapping[str, int] | None = None) -> set[str]:
+    """Which apparent regular-file edits actually hold the base's raw blob and Git mode (#4501).
+
+    Only paths compared by Git with a matching stage-0 index entry qualify. A staged change, conflict,
+    mode change or path not compared by Git is not evidence of equality. ``base`` is a revision or its
+    recorded ``path: (mode, oid)`` bytes. ``git(*args, stdin=b'')`` reads the same index and raises on failure;
+    run it and ``lstat(rel)`` from the same worktree top. This is a point-in-time comparison of candidates,
+    not a clean-worktree, index-ownership or retirement verdict. Whole-tree snapshots read the diff once and
+    intersect with their stage inventory; small selections keep bounded literal pathspecs. No Git writes here.
+    """
+    wanted = set(candidates)
+    if not wanted or not base:
+        return set()
+    try:
+        command = ["diff-files", "--raw", "--no-abbrev", "--no-renames", "--ignore-submodules=all", "-z", "--"]
+        raw = (git(*command) if whole_tree else
+               b"".join(git(*command, *batch) for batch in _pathspec_batches(["git", *command], sorted(wanted))))
+        entries = _raw_regular_candidates(raw, wanted)
+        if not entries or git("rev-parse", "--show-prefix").strip():
+            return set()
+        if isinstance(base, str):
+            command = ["diff-index", "--cached", "--name-only", "--no-renames", "-z", base, "--"]
+            batches = [()] if whole_tree else _pathspec_batches(["git", *command], sorted(entries))
+            staged = {name.decode("utf-8", "surrogateescape") for batch in batches
+                      for name in git(*command, *batch).split(b"\0") if name}
+            names = sorted(entries.keys() - staged)
+        else:
+            names = sorted(path for path, entry in entries.items() if base.get(path) == entry)
+        wanted = set(names)
+        before = {path: stamp for path in names if (stamp := _regular_stamp(lstat, path))
+                  and (base_sizes is None or base_sizes.get(path, stamp[3]) == stamp[3])}
+        return {path for path, oid in raw_blob_ids(git, before).items()
+                if oid == entries[path][1] and before[path] == _regular_stamp(lstat, path)}
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        stderr = getattr(exc, "stderr", None)
+        detail = stderr.decode("utf-8", "replace").strip() if isinstance(stderr, bytes) else stderr
+        raise RawProofError(f"Raw comparison failed: {detail or exc}", wanted) from exc
